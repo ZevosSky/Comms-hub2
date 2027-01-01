@@ -214,13 +214,23 @@ const App* rowOf(const Service& service)
     return service.builtIn ? byKey(service.id) : forAddress(service.url);
 }
 
-bool checks(const Service& service)
+bool canBeChecked(const Service& service)
 {
-    if (!service.shortChecks || service.keepAlive) { return false; }
     // By its address, or a built-in app that now leads elsewhere would be opened there.
     const App* const app = forAddress(service.url);
+    return app && app->isChecked && service.badgeFromTitle;
+}
+
+WhenUnused whenUnused(const Service& service)
+{
+    if (service.keepAlive) { return WhenUnused::StayAwake; }
+    return service.shortChecks && canBeChecked(service) ? WhenUnused::Check : WhenUnused::Sleep;
+}
+
+bool checks(const Service& service)
+{
     const bool hasUse = service.notifications.desktopEnabled || service.notifications.badgeEnabled;
-    return app && app->isChecked && service.badgeFromTitle && hasUse;
+    return hasUse && whenUnused(service) == WhenUnused::Check;
 }
 
 QUrl homeOf(const QUrl& typed)

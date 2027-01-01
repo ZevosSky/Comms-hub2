@@ -24,7 +24,8 @@ public:
     WordChoice(const QString& text, QWidget* parent);
     /** `names` are the whole words for screen readers. `unit` stands once behind all of them. */
     void setWords(const QStringList& words, const QStringList& names, const QString& unit);
-    void setChosen(int option);
+    /** `meaning` is what this option means. It is not shown, only said after the label. */
+    void setChosen(int option, const QString& meaning = {});
     void setAvailable(bool available);
 
     bool hasHeightForWidth() const override { return true; }

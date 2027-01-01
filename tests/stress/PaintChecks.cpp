@@ -58,7 +58,7 @@ public:
     QString saveService(const ServiceDraft&) override { return {}; }
     void removeService(const QString&, bool) override {}
     void setServiceEnabled(const QString&, bool) override {}
-    void setKeepAlive(const QString&, bool) override {}
+    void setWhenUnused(const QString&, WhenUnused) override {}
     void setServiceNotifications(const QString&, const NotificationSettings&) override {}
     void setZoom(const QString&, double) override {}
     void sleepService(const QString&) override {}

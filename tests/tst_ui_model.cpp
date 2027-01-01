@@ -236,7 +236,8 @@ private slots:
         QCOMPARE(words::describe(row), QStringLiteral("Calendar: asleep, no alerts or reminders"));
 
         HubSnapshot snapshot = preview::sample();
-        QVERIFY(!contentOf(snapshot).find(QStringLiteral("app.awake"))->tip.contains(QStringLiteral("reminders")));
+        snapshot.activeId = QStringLiteral("discord");
+        QCOMPARE(contentOf(snapshot).find(QStringLiteral("app.awake"))->tip, QString());
         row.state.status = ServiceStatus::Active;
         snapshot.services.append(row);
         snapshot.activeId = row.service.id;
@@ -354,11 +355,175 @@ private slots:
         QCOMPARE(content.find(QStringLiteral("apps.messenger"))->action.verb, panel::Verb::None);
 
         // Signed out while it is said to stay awake: the row says what that is worth.
-        find(snapshot, "gmail").state.signedOut = true;
-        const panel::Content signedOut = contentOf(snapshot);
-        QCOMPARE(signedOut.find(QStringLiteral("app.header"))->value, QStringLiteral("signed out"));
-        QVERIFY(signedOut.find(QStringLiteral("app.header"))->trouble);
-        QVERIFY(signedOut.find(QStringLiteral("app.awake"))->tip.contains(QStringLiteral("no alerts until you sign in")));
+        for (const char* id : { "gmail", "discord" })
+        {
+            find(snapshot, id).state.signedOut = true;
+            snapshot.activeId = QString::fromLatin1(id);
+            const panel::Content signedOut = contentOf(snapshot);
+            QCOMPARE(signedOut.find(QStringLiteral("app.header"))->value, QStringLiteral("signed out"));
+            QVERIFY(signedOut.find(QStringLiteral("app.header"))->trouble);
+            const QString said = signedOut.find(QStringLiteral("app.awake"))->tip + signedOut.findGroup(QStringLiteral("app.background"))->note;
+            QVERIFY(said.contains(QStringLiteral("no alerts until you sign in")));
+        }
+    }
+
+    /** What an app does when nobody uses it: three words where it can be checked, the switch everywhere else. */
+    void whenNobodyUsesIt()
+    {
+        HubSnapshot snapshot = preview::sample();
+        ServiceRow& gmail = find(snapshot, "gmail");
+        const auto now = [&] { return contentOf(snapshot); };
+        const auto line = [&] { return now().findGroup(QStringLiteral("app.background"))->note; };
+        const auto choose = [&](WhenUnused way)
+        {
+            gmail.service.keepAlive = way == WhenUnused::StayAwake;
+            gmail.service.shortChecks = gmail.isChecked = way == WhenUnused::Check;
+        };
+
+        for (const ServiceRow& row : preview::sample().services)
+        {
+            if (!row.service.enabled) { continue; }
+            snapshot.activeId = row.service.id;
+            const panel::Content content = now();
+            const panel::Item* item = content.find(QStringLiteral("app.awake"));
+            const bool isGmail = row.service.id == QStringLiteral("gmail");
+            QCOMPARE(item->kind, isGmail ? panel::Kind::Choice : panel::Kind::Switch);
+            QCOMPARE(item->text, isGmail ? QStringLiteral("When not in use") : QStringLiteral("Stay awake for alerts"));
+            QCOMPARE(line().isEmpty(), !isGmail);
+        }
+
+        snapshot.activeId = QStringLiteral("gmail");
+        QStringList words;
+        const panel::Content content = now();
+        for (const panel::Option& option : content.find(QStringLiteral("app.awake"))->options) { words.append(option.text); }
+        QCOMPARE(words.join(u'|'), QStringLiteral("Sleep|Check every 5 min|Stay awake"));
+
+        const std::tuple<WhenUnused, int, QString> ways[] = {
+            { WhenUnused::Sleep, 0, QStringLiteral("No alerts until you open it.") },
+            { WhenUnused::Check, 1, QStringLiteral("On trial: alerts about 5 min late, little memory.") },
+            { WhenUnused::StayAwake, 2, QStringLiteral("Alerts at once. More memory.") } };
+        for (const auto& [way, chosen, text] : ways)
+        {
+            choose(way);
+            QCOMPARE(now().find(QStringLiteral("app.awake"))->chosen, chosen);
+            QCOMPARE(line(), text);
+            gmail.state.signedOut = true;
+            QCOMPARE(line(), QStringLiteral("Signed out: no alerts until you sign in."));
+            gmail.state.signedOut = false;
+        }
+
+        // It sleeps only if apps do. One that is checked does in any case.
+        snapshot.settings.memorySaver = false;
+        choose(WhenUnused::Sleep);
+        QCOMPARE(line(), QStringLiteral("Stays awake: \"Put idle apps to sleep\" is off."));
+        choose(WhenUnused::Check);
+        QCOMPARE(line(), QStringLiteral("On trial: alerts about 5 min late, little memory."));
+
+        // What keeps it from being checked, and only what the user can know of.
+        const std::pair<LookPause, QString> pauses[] = { { LookPause::NoNetwork, QStringLiteral("no network") }, { LookPause::Metered, QStringLiteral("metered network") },
+            { LookPause::BatterySaver, QStringLiteral("battery saver") }, { LookPause::LittleMemory, QStringLiteral("little memory") } };
+        for (const auto& [why, text] : pauses)
+        {
+            gmail.checkPause = why;
+            QCOMPARE(line(), QStringLiteral("Checks paused: %1.").arg(text));
+            QCOMPARE(words::isNowChecked(gmail), QStringLiteral("Gmail is asleep. Checks paused: %1.").arg(text));
+        }
+        gmail.state.signedOut = true;                       // That holds longer than any pause.
+        QCOMPARE(words::isNowChecked(gmail), QStringLiteral("Gmail is asleep. Signed out: no alerts until you sign in."));
+        gmail.state.signedOut = false;
+        gmail.checkPause = LookPause::Unsaid;
+        QCOMPARE(line(), QStringLiteral("On trial: alerts about 5 min late, little memory."));
+        QCOMPARE(words::isNowChecked(gmail), QStringLiteral("Gmail is asleep and checked every 5 min."));
+        gmail.cantBeChecked = true;
+        QCOMPARE(line(), QStringLiteral("Can't be checked right now. Still trying."));
+        QCOMPARE(words::isNowChecked(gmail), QStringLiteral("Gmail is asleep. Can't be checked right now. Still trying."));
+        gmail.isChecked = false; // HubApp says so once nobody would hear of a mail.
+        QCOMPARE(line(), QStringLiteral("Not checked: alerts and unread count are off."));
+
+        // With another address it is not Gmail any more.
+        gmail.service.url = QUrl(QStringLiteral("https://example.com/"));
+        QCOMPARE(now().find(QStringLiteral("app.awake"))->kind, panel::Kind::Switch);
+        QVERIFY(!now().find(QStringLiteral("app.awake"))->on);
+    }
+
+    /** Where no alert can come, no choice promises one. */
+    void noPromiseOfAlertsThatAreOff()
+    {
+        HubSnapshot snapshot = preview::sample();
+        snapshot.activeId = QStringLiteral("gmail");
+        ServiceRow& gmail = find(snapshot, "gmail");
+        struct Case { bool isForApp; bool isForAll; bool isCounted; const char* sleep; const char* check; const char* awake; };
+        constexpr const char* Count[] = { "Asleep until you open it.", "On trial: count about 5 min late, little memory.", "Unread count at once, no alerts. More memory." };
+        constexpr const char* Neither[] = { Count[0], "Not checked: alerts and unread count are off.", "Alerts and unread count are off. More memory." };
+        constexpr const char* Alerts[] = { "No alerts until you open it.", "On trial: alerts about 5 min late, little memory.", "Alerts at once. More memory." };
+        for (const Case& one : { Case { true, true, true, Alerts[0], Alerts[1], Alerts[2] }, Case { true, true, false, Alerts[0], Alerts[1], Alerts[2] },
+                                 Case { false, true, true, Count[0], Count[1], Count[2] }, Case { true, false, true, Count[0], Count[1], Count[2] },
+                                 Case { false, true, false, Neither[0], Neither[1], Neither[2] }, Case { true, false, false, Neither[0], Neither[1], Neither[2] } })
+        {
+            gmail.service.notifications = { one.isForApp, one.isCounted };
+            snapshot.settings.notificationsEnabled = one.isForAll;
+            for (const auto& [way, text] : { std::pair(WhenUnused::Sleep, one.sleep), std::pair(WhenUnused::Check, one.check), std::pair(WhenUnused::StayAwake, one.awake) })
+            {
+                gmail.service.keepAlive = way == WhenUnused::StayAwake;
+                gmail.service.shortChecks = way == WhenUnused::Check;
+                gmail.isChecked = way == WhenUnused::Check && (one.isCounted || (one.isForApp && one.isForAll)); // As HubApp says it.
+                QCOMPARE(contentOf(snapshot).findGroup(QStringLiteral("app.background"))->note, QLatin1String(text));
+            }
+        }
+    }
+
+    void checkedAppsStandByThemselves()
+    {
+        HubSnapshot snapshot = preview::mockup();
+        snapshot.activeId = QStringLiteral("calendar");
+        ServiceRow& gmail = find(snapshot, "gmail");
+        gmail.badge = 7;
+        gmail.service.keepAlive = false;
+        gmail.service.shortChecks = gmail.isChecked = true;
+        const auto tip = [&] { return contentOf(snapshot).find(QStringLiteral("apps.gmail"))->command.tip; };
+
+        // Awake, it is like the others. Its "Sleep" promises something else.
+        gmail.state.status = ServiceStatus::Idle;
+        QVERIFY(!contentOf(snapshot).findGroup(QStringLiteral("apps.checked")));
+        QCOMPARE(tip(), QStringLiteral("Put Gmail to sleep: frees 151 MB, checked every 5 min"));
+        gmail.checkPause = LookPause::Metered;
+        QCOMPARE(tip(), QStringLiteral("Put Gmail to sleep: frees 151 MB, checks paused"));
+        QCOMPARE(words::describe(gmail), QStringLiteral("Gmail: 7 unread"));
+        gmail.state.signedOut = true;                       // Then nobody checks it.
+        QCOMPARE(tip(), QStringLiteral("Put Gmail to sleep: frees 151 MB, no alerts until you sign in"));
+        gmail.state.signedOut = false;
+        gmail.checkPause = LookPause::None;
+        gmail.memoryBytes = -1;
+        QCOMPARE(tip(), QStringLiteral("Put Gmail to sleep: checked every 5 min"));
+
+        // Checked from the start on, so whether it has ever been opened makes no difference.
+        gmail.state.hasView = false;
+        for (const ServiceStatus status : { ServiceStatus::Sleeping, ServiceStatus::Unloaded })
+        {
+            gmail.state.status = status;
+            gmail.checkPause = LookPause::None;
+            gmail.cantBeChecked = false;
+            const auto group = [&] { return *contentOf(snapshot).findGroup(QStringLiteral("apps.checked")); };
+            QCOMPARE(groupsOf(contentOf(snapshot).sections[1]).join(u' '), QStringLiteral("apps.awake apps.checked apps.asleep apps.unopened"));
+            QCOMPARE(group().title, QStringLiteral("Checked"));
+            QCOMPARE(group().aside, QStringLiteral("every 5 min, else asleep"));
+            QCOMPARE(group().items.size(), 1);
+            QCOMPARE(group().items[0].badge, QStringLiteral("7"));
+            QCOMPARE(group().items[0].detail, QString());
+            QCOMPARE(words::describe(gmail), QStringLiteral("Gmail: 7 unread, checked every 5 min"));
+            QVERIFY(rail::tiles(snapshot)[0].resting && !rail::tiles(snapshot)[0].trouble);
+            gmail.cantBeChecked = true;
+            QCOMPARE(group().items[0].detail, QStringLiteral("can't be checked right now"));
+            QVERIFY(!group().items[0].trouble);
+            QCOMPARE(words::describe(gmail), QStringLiteral("Gmail: 7 unread, can't be checked right now"));
+            gmail.checkPause = LookPause::BatterySaver; // Nobody even tries.
+            QCOMPARE(group().aside, QStringLiteral("paused: battery saver"));
+            QCOMPARE(group().items[0].detail, QString());
+            QCOMPARE(words::describe(gmail), QStringLiteral("Gmail: 7 unread, checks paused"));
+        }
+        gmail.state.signedOut = true;                       // That is worse, and nobody checks it then.
+        QVERIFY(!contentOf(snapshot).findGroup(QStringLiteral("apps.checked")));
+        QCOMPARE(words::describe(gmail), QStringLiteral("Gmail: 7 unread, signed out"));
     }
 
     void nothingIsLostByAClickOnSleep()
@@ -839,7 +1004,14 @@ private slots:
         QCOMPARE(act("app.test", command), QStringLiteral("testAlert gmail"));
         QCOMPARE(act("app.popups", itself), QStringLiteral("notifications gmail 0 1"));
         QCOMPARE(act("app.unread", itself), QStringLiteral("notifications gmail 0 0"));
-        QCOMPARE(act("app.awake", itself), QStringLiteral("keepAlive gmail 1"));
+        const auto option = [](int which) { return [which](const panel::Item& item) { return item.choose(which); }; };
+        QCOMPARE(act("app.awake", option(2)), QStringLiteral("unused gmail awake"));
+        QCOMPARE(act("app.awake", option(1)), QStringLiteral("unused gmail check"));
+        QCOMPARE(act("app.awake", option(0)), QStringLiteral("unused gmail sleep"));
+        app.snapshot.activeId = QStringLiteral("discord");
+        QCOMPARE(act("app.awake", itself), QStringLiteral("unused discord awake"));
+        QCOMPARE(act("app.awake", itself), QStringLiteral("unused discord sleep"));
+        app.snapshot.activeId = QStringLiteral("gmail");
         QCOMPARE(act("app.zoom", more), QStringLiteral("zoom gmail 1.1"));
         QCOMPARE(act("app.zoom", reset), QStringLiteral("zoom gmail 1"));
         QCOMPARE(act("app.place", more), QStringLiteral("reorder discord,gmail,messenger,slack,teams,app-1,app-2"));
@@ -883,7 +1055,7 @@ private slots:
         QVERIFY(app.snapshot.settings.systemTitleBar);
 
         // One step, because the application may ask first: whoever says no keeps the app as it is, awake included.
-        app.setKeepAlive(QStringLiteral("slack"), true);
+        app.setWhenUnused(QStringLiteral("slack"), WhenUnused::StayAwake);
         app.calls.clear();
         QVERIFY(panel::perform({ panel::Verb::Hide, QStringLiteral("slack") }, app.snapshot, app));
         QCOMPARE(app.calls.join(u'|'), QStringLiteral("enable slack 0"));
@@ -915,11 +1087,32 @@ private slots:
             for (const rail::MenuEntry& entry : rail::menu(snapshot, QString::fromLatin1(id))) { result.append(entry.text.isEmpty() ? QStringLiteral("-") : entry.text); }
             return result.join(u'|');
         };
-        QCOMPARE(labels("gmail"), QStringLiteral("Reload|Sleep|-|Stay awake for alerts|Pop-up alerts|-|Edit…|Open in browser|-|Hide"));
+        QCOMPARE(labels("gmail"), QStringLiteral("Reload|Sleep|-|Check every 5 min|Stay awake for alerts|Pop-up alerts|-|Edit…|Open in browser|-|Hide"));
         QCOMPARE(labels("app-1"), QStringLiteral("Reload|Sleep|-|Stay awake for alerts|Pop-up alerts|-|Edit…|Open in browser|Reset site permissions|-|Remove…"));
         QVERIFY(!rail::menu(snapshot, QStringLiteral("gmail"))[1].enabled); // The open app never sleeps.
         QVERIFY(rail::menu(snapshot, QStringLiteral("app-1"))[1].enabled);  // Its page failed, but still holds memory.
         QVERIFY(rail::menu(snapshot, QStringLiteral("gone")).isEmpty());
+        // One tick at most. A press on that one takes it away, on the other it moves there.
+        const auto ticks = [&](const QStringList& presses)
+        {
+            preview::Application app;
+            for (const QString& press : presses)
+            {
+                for (const rail::MenuEntry& entry : rail::menu(app.snapshot, QStringLiteral("gmail")))
+                {
+                    if (entry.text == press) { panel::perform(entry.action, app.snapshot, app); }
+                }
+            }
+            const QVector<rail::MenuEntry> menu = rail::menu(app.snapshot, QStringLiteral("gmail"));
+            return QStringLiteral("%1%2").arg(menu[3].checked.value_or(false)).arg(menu[4].checked.value_or(false));
+        };
+        const QString check = QStringLiteral("Check every 5 min"), awake = QStringLiteral("Stay awake for alerts");
+        QCOMPARE(ticks({}), QStringLiteral("00"));
+        QCOMPARE(ticks({ check }), QStringLiteral("10"));
+        QCOMPARE(ticks({ check, check }), QStringLiteral("00"));
+        QCOMPARE(ticks({ check, awake }), QStringLiteral("01"));
+        QCOMPARE(ticks({ awake, check }), QStringLiteral("10"));
+        QCOMPARE(ticks({ check, awake, awake }), QStringLiteral("00"));
         QCOMPARE(rail::moreApps(0), QStringLiteral("More apps"));
         QCOMPARE(rail::moreApps(120), QStringLiteral("More apps: 99+ unread"));
         QCOMPARE(rail::openDock(0), QStringLiteral("Open Comms Hub dock"));

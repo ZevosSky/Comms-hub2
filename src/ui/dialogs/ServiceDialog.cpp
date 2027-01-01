@@ -61,7 +61,7 @@ ServiceDialog::ServiceDialog(HubActions& actions, const HubSnapshot& snapshot, c
         m_form.builtIn = m_original.builtIn;
         m_form.address = m_original.url;
         m_form.draft = { .id = m_original.id, .name = m_original.name, .address = m_original.url.toString(), .icon = m_original.icon, .iconFile = {},
-                         .enabled = m_original.enabled, .keepAlive = m_original.keepAlive };
+                         .enabled = m_original.enabled };
         m_form.focus = QStringLiteral("name");
         setWindowTitle(QStringLiteral("Edit ") + format::singleLine(m_original.name, 80));
         validate();
@@ -304,7 +304,6 @@ void ServiceDialog::submit()
     ServiceDraft draft = m_form.draft;
     draft.name = draft.name.trimmed();
     draft.address = draft.address.trimmed();
-    draft.keepAlive = m_original.keepAlive && draft.enabled; // A hidden app is not kept awake.
 
     // Saving draws a new snapshot, which may already have closed this dialog.
     const QPointer<ServiceDialog> self(this);
@@ -331,14 +330,7 @@ void ServiceDialog::render(const HubSnapshot& snapshot)
         m_pickerView->render(m_picker);
         return;
     }
-    const ServiceRow* row = snapshot.find(m_original.id);
-    if (!row)
-    {
-        reject();
-        return;
-    }
-    // Something else changed the app while the dialog was open, for example "Stay awake" in another window.
-    m_original.keepAlive = row->service.keepAlive;
+    if (!snapshot.find(m_original.id)) { reject(); }
 }
 
 } // namespace hub

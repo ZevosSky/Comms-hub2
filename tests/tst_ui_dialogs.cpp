@@ -120,8 +120,6 @@ private slots:
         Shell shell;
         shell.window->editService(QStringLiteral("nobody"));
         QVERIFY(!shell.window->findChild<ServiceDialog*>());
-        shell.app.snapshot.services[5].service.keepAlive = true;
-        shell.app.draw();
         shell.window->editService(QStringLiteral("app-1"));
         QPointer<ServiceDialog> dialog = shell.window->findChild<ServiceDialog*>();
         QVERIFY(dialog);
@@ -135,17 +133,14 @@ private slots:
         click(buttonNamed(dialog, QStringLiteral("Save")));
         QCOMPARE(shell.app.lastDraft.id, QStringLiteral("app-1"));
         QCOMPARE(shell.app.lastDraft.icon, QStringLiteral("missing.png"));
-        QVERIFY(shell.app.lastDraft.keepAlive);
         settle();
         QVERIFY(!dialog);
 
-        // Hiding an app also stops keeping it alive.
         shell.window->editService(QStringLiteral("app-1"));
         dialog = shell.window->findChild<ServiceDialog*>();
         click(buttonNamed(dialog, QStringLiteral("Show on this device")));
         click(buttonNamed(dialog, QStringLiteral("Save")));
         QVERIFY(!shell.app.lastDraft.enabled);
-        QVERIFY(!shell.app.lastDraft.keepAlive);
         settle();
 
         // The app disappears while its dialog is open.

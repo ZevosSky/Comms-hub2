@@ -72,6 +72,7 @@ Condition condition(const ServiceRow& row)
     case ServiceStatus::Sleeping:
         // Waking a signed-out app leads to its sign-in page, so that is what one needs to know about it.
         if (row.state.signedOut) { return Condition::SignedOut; }
+        if (row.isChecked) { return Condition::Checked; }   // From the start on, whether it has been opened or not.
         return row.state.status == ServiceStatus::Unloaded && !row.state.manuallySlept ? Condition::NotOpened : Condition::Asleep;
     case ServiceStatus::Loading: return Condition::Loading;
     case ServiceStatus::Error: return row.state.offline ? Condition::Offline : Condition::Failed;
@@ -89,7 +90,7 @@ bool isTrouble(Condition condition)
 
 bool isResting(Condition condition)
 {
-    return condition == Condition::Hidden || condition == Condition::NotOpened || condition == Condition::Asleep;
+    return condition == Condition::Hidden || condition == Condition::NotOpened || condition == Condition::Asleep || condition == Condition::Checked;
 }
 
 bool hasReminders(const Service& service)
@@ -223,6 +224,7 @@ QString describe(const ServiceRow& row)
     {
     case Condition::NotOpened: parts.append(QStringLiteral("not opened yet") + silent); break;
     case Condition::Asleep: parts.append(QStringLiteral("asleep") + silent); break;
+    case Condition::Checked: parts.append(checks(row)); break;
     case Condition::Loading: parts.append(QStringLiteral("loading…")); break;
     case Condition::Offline:
     case Condition::Failed:
@@ -257,6 +259,54 @@ QString unread(int count) { return QString::number(count) + QStringLiteral(" unr
 QString notChecked(const QString& name)
 {
     return about({}, name, QStringLiteral(" can't be checked right now. Comms Hub keeps trying."));
+}
+
+QString checks(const ServiceRow& row)
+{
+    if (row.state.signedOut) { return QStringLiteral("no alerts until you sign in"); }
+    if (!pause(row.checkPause).isEmpty()) { return QStringLiteral("checks paused"); }
+    return row.cantBeChecked ? QStringLiteral("can't be checked right now") : QStringLiteral("checked every 5 min");
+}
+
+QString pause(LookPause why)
+{
+    switch (why)
+    {
+    case LookPause::NoNetwork: return QStringLiteral("no network");
+    case LookPause::Metered: return QStringLiteral("metered network");
+    case LookPause::BatterySaver: return QStringLiteral("battery saver");
+    case LookPause::LittleMemory: return QStringLiteral("little memory");
+    case LookPause::None:
+    case LookPause::Unsaid: break;
+    }
+    return {};
+}
+
+QString whyNotChecked(const ServiceRow& row)
+{
+    if (row.state.signedOut) { return QStringLiteral("Signed out: no alerts until you sign in."); }
+    if (const QString why = pause(row.checkPause); !why.isEmpty()) { return QStringLiteral("Checks paused: ") + why + u'.'; }
+    return row.cantBeChecked ? QStringLiteral("Can't be checked right now. Still trying.") : QString();
+}
+
+QString whenUnused(const ServiceRow& row, const Settings& settings)
+{
+    if (row.state.signedOut) { return whyNotChecked(row); }
+    const NotificationSettings& wanted = row.service.notifications;
+    const bool hasAlerts = wanted.desktopEnabled && settings.notificationsEnabled;
+    switch (catalog::whenUnused(row.service))
+    {
+    case WhenUnused::StayAwake:
+        return hasAlerts ? QStringLiteral("Alerts at once. More memory.")
+            : wanted.badgeEnabled ? QStringLiteral("Unread count at once, no alerts. More memory.") : QStringLiteral("Alerts and unread count are off. More memory.");
+    case WhenUnused::Sleep:
+        if (!settings.memorySaver) { return QStringLiteral("Stays awake: \"Put idle apps to sleep\" is off."); }
+        return hasAlerts ? QStringLiteral("No alerts until you open it.") : QStringLiteral("Asleep until you open it.");
+    case WhenUnused::Check: break;
+    }
+    if (!row.isChecked) { return QStringLiteral("Not checked: alerts and unread count are off."); }
+    if (const QString why = whyNotChecked(row); !why.isEmpty()) { return why; }
+    return hasAlerts ? QStringLiteral("On trial: alerts about 5 min late, little memory.") : QStringLiteral("On trial: count about 5 min late, little memory.");
 }
 
 QString closing(const Settings& settings)
@@ -576,6 +626,12 @@ QString fellAsleep(const Service& service, bool withButton)
     return about({}, service.name, withButton
         ? QStringLiteral(" is asleep. No alerts or reminders until you open it.")
         : QStringLiteral(" is asleep, and its reminders wait too. Switch on \"Stay awake for alerts\" to get them."));
+}
+
+QString isNowChecked(const ServiceRow& row)
+{
+    const QString why = whyNotChecked(row);
+    return about({}, row.service.name, why.isEmpty() ? QStringLiteral(" is asleep and checked every 5 min.") : QStringLiteral(" is asleep. ") + why);
 }
 
 QString cannotSleep(const QString& name, const QString& why)

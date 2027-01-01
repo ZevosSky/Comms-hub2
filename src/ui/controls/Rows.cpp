@@ -158,12 +158,12 @@ public:
         setOnce(true);                                  // A double click must not close at once what it has opened.
     }
 
-    void setValue(const QString& value)
+    void setValue(const QString& value, const QString& meaning)
     {
+        setAccessibleDescription(meaning.isEmpty() ? value : value + QStringLiteral(". ") + meaning);
         if (m_value == value) { return; }
         m_value = value;
         setAccessibleName(m_label);
-        setAccessibleDescription(value);
         setText(format::menuText(m_label + QStringLiteral(": ") + value));
         update();
     }
@@ -207,7 +207,7 @@ ChoiceRow::ChoiceRow(const QString& text, QWidget* parent)
     connect(m_head, &QPushButton::clicked, this, [this] { setOpen(!m_open); });
 }
 
-void ChoiceRow::setOptions(const QStringList& options, int chosen)
+void ChoiceRow::setOptions(const QStringList& options, int chosen, const QString& meaning)
 {
     bool same = m_options.size() == options.size();
     for (qsizetype i = 0; same && i < options.size(); ++i) { same = m_options.at(i)->text() == format::menuText(options.at(i)); }
@@ -231,10 +231,10 @@ void ChoiceRow::setOptions(const QStringList& options, int chosen)
         }
         m_chosen = -1;
     }
+    m_head->setValue(options.value(chosen), meaning);
     if (m_chosen == chosen) { return; }
     m_chosen = chosen;
     for (qsizetype i = 0; i < m_options.size(); ++i) { m_options.at(i)->setChecked(i == chosen); }
-    m_head->setValue(options.value(chosen));
     place();
 }
 

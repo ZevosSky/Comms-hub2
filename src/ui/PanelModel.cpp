@@ -5,6 +5,7 @@
 #include "ui/PanelModel.h"
 
 #include "core/Badges.h"
+#include "core/Catalog.h"
 #include "core/Programs.h"
 #include "ui/Format.h"
 #include "ui/Words.h"
@@ -113,6 +114,29 @@ Group protectionGroup(const DiskProtection& now)
     list(u"settings.elsewhere"_s, u"Never encrypted"_s, now.elsewhere);
     list(u"settings.unreadable"_s, u"Can't be opened"_s, now.unreadable);
     return group;
+}
+
+/** What an app does when nobody uses it: three words where it can be checked, otherwise the switch. rail::menu() offers the same. */
+void addWhenUnused(Group& group, const ServiceRow& row, const Settings& settings)
+{
+    const Service& service = row.service;
+    const WhenUnused now = catalog::whenUnused(service);
+    if (catalog::canBeChecked(service))
+    {
+        Item way { .id = u"app.awake"_s, .kind = Kind::Choice, .text = u"When not in use"_s, .action = { Verb::WhenUnused, service.id } };
+        way.options = { { u"Sleep"_s, int(WhenUnused::Sleep) }, { u"Check every 5 min"_s, int(WhenUnused::Check) },
+                        { u"Stay awake"_s, int(WhenUnused::StayAwake) } };
+        way.chosen = indexOf(way.options, int(now));
+        way.tip = group.note = words::whenUnused(row, settings);
+        group.items.append(way);
+        return;
+    }
+    const bool isAwake = now == WhenUnused::StayAwake;
+    Item awake { .id = u"app.awake"_s, .kind = Kind::Switch, .text = u"Stay awake for alerts"_s, .on = isAwake,
+                 .action = { Verb::WhenUnused, service.id, int(isAwake ? WhenUnused::Sleep : WhenUnused::StayAwake) } };
+    if (row.state.signedOut) { awake.tip = u"Signed out: no alerts until you sign in."_s; }
+    else if (words::hasReminders(service)) { awake.tip = u"Without this, reminders wait while the app sleeps."_s; }
+    group.items.append(awake);
 }
 
 /** They use no memory of ours, they do not sleep, and of their messages we know nothing. */
@@ -243,9 +267,7 @@ Section Model::appSection(const HubSnapshot& snapshot) const
     background.items.append(badges::isCounted(service)
         ? switchItem(u"app.unread"_s, u"Unread count on the icon"_s, service.notifications.badgeEnabled, Verb::UnreadCount, id)
         : factItem(u"app.unread"_s, u"Unread count on the icon"_s, u"only new alerts"_s));
-    background.items.append(switchItem(u"app.awake"_s, u"Stay awake for alerts"_s, service.keepAlive, Verb::StayAwake, id,
-        row->state.signedOut ? u"Signed out: no alerts until you sign in."_s
-        : words::hasReminders(service) ? u"Without this, reminders wait while the app sleeps."_s : QString()));
+    addWhenUnused(background, *row, snapshot.settings);
     section.groups.append(background);
 
     const QStringList order = format::railIds(snapshot);
@@ -282,13 +304,13 @@ Section Model::appSection(const HubSnapshot& snapshot) const
 
 Section Model::appsSection(const HubSnapshot& snapshot)
 {
-    QVector<const ServiceRow*> trouble, awake, asleep, unopened, hidden;
+    QVector<const ServiceRow*> trouble, awake, checked, asleep, unopened, hidden;
     QString membership;
     for (const ServiceRow& row : snapshot.services)
     {
         const Condition now = words::condition(row);
         QVector<const ServiceRow*>& group = now == Condition::Hidden ? hidden : words::isTrouble(now) ? trouble
-            : now == Condition::Asleep ? asleep : now == Condition::NotOpened ? unopened : awake;
+            : now == Condition::Checked ? checked : now == Condition::Asleep ? asleep : now == Condition::NotOpened ? unopened : awake;
         group.append(&row);
         // An app whose first measurement arrives counts as a change too, or it would stay at the end.
         membership += row.service.id + (&group == &trouble ? u":t"_s : &group == &awake ? u":a"_s : u":r"_s) + (row.memoryBytes >= 0 ? u"+ "_s : u" "_s);
@@ -326,9 +348,9 @@ Section Model::appsSection(const HubSnapshot& snapshot)
         }
         else if (row.state.hasView && !open)
         {
+            const QString then = row.isChecked ? words::checks(row) : u"no alerts until you open it"_s;
             item.command = { .text = u"Sleep"_s, .action = { Verb::Sleep, row.service.id },
-                             .tip = u"Put "_s + name + (mb < 0 ? u" to sleep: no alerts until you open it"_s
-                                                              : u" to sleep: frees "_s + format::count(mb) + u" MB, no alerts until you open it"_s),
+                             .tip = u"Put "_s + name + u" to sleep: "_s + (mb < 0 ? QString() : u"frees "_s + format::count(mb) + u" MB, "_s) + then,
                              .accessibleName = u"Put "_s + name + u" to sleep"_s };
         }
         return item;
@@ -338,6 +360,7 @@ Section Model::appsSection(const HubSnapshot& snapshot)
         const QString name = format::singleLine(row.service.name);
         Item item { .id = u"apps."_s + row.service.id, .kind = Kind::RestingApp, .text = name, .badge = badgeText(row), .badgeText = words::describeBadge(row),
                     .action = { Verb::Open, row.service.id }, .service = row.service };
+        if (row.isChecked && row.cantBeChecked && words::pause(row.checkPause).isEmpty()) { item.detail = words::checks(row); }
         if (!row.service.enabled)
         {
             item.badge = item.badgeText = QString(); // Nobody counts for it.
@@ -373,6 +396,11 @@ Section Model::appsSection(const HubSnapshot& snapshot)
         }
     }
     if (!lit.items.isEmpty()) { section.groups.append(lit); }
+    if (!checked.isEmpty())
+    {
+        const QString paused = words::pause(checked.front()->checkPause); // The same for all of them.
+        section.groups.append(group(u"checked"_s, u"Checked"_s, paused.isEmpty() ? u"every 5 min, else asleep"_s : u"paused: "_s + paused, checked, restingItem));
+    }
     if (!asleep.isEmpty()) { section.groups.append(group(u"asleep"_s, u"Asleep"_s, u"no alerts"_s, asleep, restingItem)); }
     if (!unopened.isEmpty()) { section.groups.append(group(u"unopened"_s, u"Not opened yet"_s, u"no alerts"_s, unopened, restingItem)); }
     if (!hidden.isEmpty()) { section.groups.append(group(u"hidden"_s, u"Hidden"_s, {}, hidden, restingItem)); }
@@ -386,7 +414,7 @@ Section Model::settingsSection(const HubSnapshot& snapshot) const
     Section section { .id = u"settings"_s, .title = u"Settings"_s };
 
     Group background { .id = u"settings.background"_s, .title = u"Alerts and sleep"_s, .aside = u"all apps"_s,
-        .note = u"Asleep, apps stay signed in but send no alerts. The open app, a call or an unsent message never sleeps."_s };
+        .note = u"Asleep, apps stay signed in but send no alerts unless they are checked. The open app, a call or an unsent message never sleeps."_s };
     background.items.append(switchItem(u"settings.popups"_s, u"Pop-up alerts, all apps"_s, settings.notificationsEnabled, Verb::AllPopups));
     background.items.append(switchItem(u"settings.sleep"_s, u"Put idle apps to sleep"_s, settings.memorySaver, Verb::IdleSleep));
     Item after { .id = u"settings.sleepAfter"_s, .kind = Kind::Choice, .text = u"Sleep after"_s, .enabled = settings.memorySaver, .unit = u"min"_s, .action = { Verb::SleepAfter } };
@@ -504,7 +532,7 @@ bool perform(const Action& action, const HubSnapshot& snapshot, HubActions& acti
     case Verb::ClearData: actions.clearData(id); break;
     case Verb::AppPopups: alerts([&](NotificationSettings& settings) { settings.desktopEnabled = on; }); break;
     case Verb::UnreadCount: alerts([&](NotificationSettings& settings) { settings.badgeEnabled = on; }); break;
-    case Verb::StayAwake: actions.setKeepAlive(id, on); break;
+    case Verb::WhenUnused: actions.setWhenUnused(id, static_cast<WhenUnused>(action.value.toInt())); break;
     case Verb::TestAlert: actions.sendTestAlert(id); break;
     case Verb::Zoom:
         if (const ServiceRow* row = snapshot.find(id))

@@ -1192,6 +1192,8 @@ private slots:
     void clearingEndsACheckAndItsNumber();
     void aCheckGetsNothingThatIsForTheUser();
     void aPageThatTellsOfItsMailIsEnough();
+    void whatAnAppDoesWhenNobodyUsesIt();
+    void aHiddenAppComesBackAsItWas();
     void whatPausesTheChecks_data();
     void whatPausesTheChecks();
     void nothingIsCheckedWithoutAnOpenApp();
@@ -4254,7 +4256,7 @@ void TestAppHub::setsUpUploadedIcons()
     picture.fill(Qt::red);
     const QString file = hub.folder.filePath(u"mine.png"_s);
     QVERIFY(picture.save(file));
-    QCOMPARE(hub.app->saveService({ u"one"_s, u"one"_s, OneHome.toString(), {}, file, true, false }), QString());
+    QCOMPARE(hub.app->saveService({ u"one"_s, u"one"_s, OneHome.toString(), {}, file, true }), QString());
     const Service saved = hub.app->snapshot().find(u"one"_s)->service; // A copy: the snapshot is gone after this line.
     QVERIFY(!saved.icon.startsWith("builtin:"_L1));
     // The widgets look where the settings put it, not only the code that is handed the folder.
@@ -5497,7 +5499,7 @@ void TestAppHub::closingAPopupAsksForWhatItHolds()
 void TestAppHub::hidingAndRemovingAskForWhatIsOpen()
 {
     Fixture hub;
-    hub.app->setKeepAlive(u"one"_s, true);
+    hub.app->setWhenUnused(u"one"_s, WhenUnused::StayAwake);
     const auto one = [&]()
     {
         const QList<Service>& all = hub.app->config().config().services;
@@ -5517,7 +5519,10 @@ void TestAppHub::hidingAndRemovingAskForWhatIsOpen()
     QTRY_COMPARE(openQuestions().size(), 1);
     QVERIFY(press(u"Hide"_s));
     QTRY_VERIFY(!one().enabled);
-    QVERIFY(!one().keepAlive);
+    // Nothing stays open for it. What was chosen for it does stay, and holds again when it is shown.
+    QVERIFY(one().keepAlive);
+    Fixture::settle();
+    QVERIFY(!hub.page(u"one"_s));
 
     // A download goes on without its page where the engine still tells of it, and counts only where it does not.
     hub.app->setServiceEnabled(u"one"_s, true);
@@ -5549,7 +5554,7 @@ void TestAppHub::hidingAndRemovingAskForWhatIsOpen()
 void TestAppHub::reloadingABackgroundAppAsksForWhatIsOpen()
 {
     Fixture hub;
-    hub.app->setKeepAlive(u"one"_s, true);
+    hub.app->setWhenUnused(u"one"_s, WhenUnused::StayAwake);
     hub.page(u"one"_s)->reportCommit(OneHome);
     hub.app->selectService(u"two"_s);
     QTRY_VERIFY(hub.page(u"two"_s));
@@ -5625,7 +5630,7 @@ void TestAppHub::aFormIsSentAgainOnlyWithAYes()
     QCOMPARE(page->formsSent.size(), 1);
 
     // It may lie behind another app, whose reload was asked for in the panel. That app stays in front.
-    hub.app->setKeepAlive(u"one"_s, true);
+    hub.app->setWhenUnused(u"one"_s, WhenUnused::StayAwake);
     hub.app->selectService(u"two"_s);
     QTRY_VERIFY(hub.page(u"two"_s));
     hub.app->reloadService(u"one"_s);
@@ -5681,7 +5686,6 @@ void TestAppHub::aNewAddressWaitsForTheAnswer()
     draft.name = u"Uno"_s;
     draft.address = u"https://uno.example.com/"_s;
     draft.enabled = true;
-    draft.keepAlive = true;
     QCOMPARE(hub.app->saveService(draft), QString());
     QCOMPARE(openQuestions().size(), 1);
     QCOMPARE(openQuestions().first()->text(), u"Change the address of Uno?"_s);
@@ -5690,18 +5694,16 @@ void TestAppHub::aNewAddressWaitsForTheAnswer()
     QVERIFY(press(u"Cancel"_s));
     Fixture::settle();
     QCOMPARE(one().url, OneHome);
-    QVERIFY(!one().keepAlive);
 
     QCOMPARE(hub.app->saveService(draft), QString());
     QTRY_COMPARE(openQuestions().size(), 1);
     QVERIFY(press(u"Change it"_s));
     QTRY_COMPARE(one().url, QUrl(draft.address));
-    QVERIFY(one().keepAlive);
     // Hidden in the same box, and with nothing to lose: at once.
     draft.enabled = false;
     QCOMPARE(hub.app->saveService(draft), QString());
     QCOMPARE(openQuestions().size(), 0);
-    QVERIFY(!one().enabled && !one().keepAlive);
+    QVERIFY(!one().enabled);
 }
 
 void TestAppHub::theLastWishForAnAppCounts()
@@ -5886,7 +5888,7 @@ void TestAppHub::saysOnceThatAnAwakeAppWentSilent()
     hub.log.refused = u"two"_s;
     hub.app->setServiceEnabled(u"two"_s, true);
     QCOMPARE(server.bodies.size(), 2);
-    hub.app->setKeepAlive(u"two"_s, true);
+    hub.app->setWhenUnused(u"two"_s, WhenUnused::StayAwake);
     QTRY_COMPARE(server.bodies.size(), 3);
     QCOMPARE(server.bodies.last(), u"two didn't load. Messages do not arrive."_s);
 #else
@@ -6325,6 +6327,13 @@ bool reads(const Fixture& hub, int unread, const QString& id = u"mail"_s)
     return QTest::qWaitFor([&] { return page.isNull(); });
 }
 
+/** Whether anything in the window that can be pressed is called that. */
+bool shows(const Fixture& hub, const QString& name)
+{
+    const QList<QAbstractButton*> all = hub.app->mainWindow()->findChildren<QAbstractButton*>();
+    return std::ranges::any_of(all, [&](const QAbstractButton* button) { return button->accessibleName() == name; });
+}
+
 /** What the next page of the app is asked to load. */
 QUrl opensAt(const Fixture& hub, const QString& id)
 {
@@ -6603,6 +6612,83 @@ void TestAppHub::aPageThatTellsOfItsMailIsEnough()
 #endif
 }
 
+/** One choice sets two fields of the settings, and never both of them. */
+void TestAppHub::whatAnAppDoesWhenNobodyUsesIt()
+{
+    Surroundings now;
+    Fixture hub([](HubConfig& config) { withMail(config); config.services.last().shortChecks = false; }, false, false,
+                [&](HubOptions& options) { options.surroundings = [&] { return now; }; });
+    const auto fields = [&]
+    {
+        const Service& mail = hub.app->config().config().services.last();
+        return (mail.keepAlive ? u"awake "_s : QString()) + (mail.shortChecks ? u"check"_s : QString());
+    };
+    const auto asleep = [&]
+    {
+        hub.app->selectService(u"mail"_s);
+        hub.app->selectService(u"one"_s);
+        hub.app->sleepService(u"mail"_s);
+        return QTest::qWaitFor([&] { return !hub.page(u"mail"_s); });
+    };
+    QVERIFY(asleep());
+    QTRY_COMPARE(hub.message(), u"Mail is asleep. No alerts until you open it."_s);
+    QTRY_VERIFY(shows(hub, u"Mail: asleep, no alerts"_s));
+
+    hub.app->setWhenUnused(u"mail"_s, WhenUnused::Check);
+    QCOMPARE(fields(), u"check"_s);
+    QTRY_VERIFY(shows(hub, u"Mail: checked every 5 min"_s));
+    QVERIFY(asleep());
+    QTRY_COMPARE(hub.message(), u"Mail is asleep and checked every 5 min."_s);
+
+    hub.app->setWhenUnused(u"mail"_s, WhenUnused::StayAwake);
+    QCOMPARE(fields(), u"awake "_s);
+    hub.app->setWhenUnused(u"mail"_s, WhenUnused::Sleep);
+    QCOMPARE(fields(), QString());
+
+    // Why it has to wait is known at once, and not only when the next check is due.
+    now.isMetered = true;
+    hub.app->setWhenUnused(u"mail"_s, WhenUnused::Check);
+    QCOMPARE(hub.app->lookPause(), LookPause::Metered);
+    QVERIFY(asleep());
+    QTRY_COMPARE(hub.message(), u"Mail is asleep. Checks paused: metered network."_s);
+    QTRY_VERIFY(shows(hub, u"Mail: checks paused"_s));
+
+    // With both of its switches off there is nothing to check for.
+    hub.app->setServiceNotifications(u"mail"_s, { false, false });
+    QCOMPARE(fields(), u"check"_s);
+    QVERIFY(!hub.app->snapshot().find(u"mail"_s)->isChecked);
+    QTRY_VERIFY(shows(hub, u"Mail: asleep, no alerts"_s));
+}
+
+void TestAppHub::aHiddenAppComesBackAsItWas()
+{
+    Fixture hub(withMail, false, false, checkAllTheTime);
+    const auto mail = [&] { return hub.app->config().config().services.last(); };
+    ServiceDraft draft;
+    draft.id = u"mail"_s;
+    draft.name = mail().name;
+    draft.address = mail().url.toString();
+    draft.enabled = false;
+    for (const WhenUnused way : { WhenUnused::Check, WhenUnused::StayAwake, WhenUnused::Sleep })
+    {
+        for (const bool byEditing : { false, true })
+        {
+            hub.app->setWhenUnused(u"mail"_s, way);
+            const Service before = mail();
+            if (byEditing) { QCOMPARE(hub.app->saveService(draft), QString()); }
+            else { hub.app->setServiceEnabled(u"mail"_s, false); }
+            QTRY_VERIFY(!mail().enabled);
+            QTRY_VERIFY(!hub.page(u"mail"_s));
+            QVERIFY(!checkOf(hub, u"mail"_s, 60));          // Hidden is hidden.
+            QVERIFY(!hub.page(u"mail"_s));
+            hub.app->setServiceEnabled(u"mail"_s, true);
+            QCOMPARE(mail(), before);
+            if (way == WhenUnused::Check) { QVERIFY(checkOf(hub)); }
+            else { QCOMPARE(hub.page(u"mail"_s) != nullptr, way == WhenUnused::StayAwake); }
+        }
+    }
+}
+
 void TestAppHub::whatPausesTheChecks_data()
 {
     QTest::addColumn<Surroundings>("computer");
@@ -6630,6 +6716,8 @@ void TestAppHub::whatPausesTheChecks()
         options.systemMemory = [&] { return memory; };
     });
     QTRY_COMPARE(hub.app->lookPause(), pause);
+    const QString said = pause == LookPause::Unsaid ? u"checked every 5 min"_s : u"checks paused"_s;
+    QTRY_VERIFY(shows(hub, u"Mail: "_s + said));
     QVERIFY(!checkOf(hub, u"mail"_s, 60));
     QCOMPARE(hub.log.views.created, 1);
 
@@ -6637,6 +6725,7 @@ void TestAppHub::whatPausesTheChecks()
     memory.available = 4 * Gigabyte;
     QVERIFY(checkOf(hub));
     QCOMPARE(hub.app->lookPause(), LookPause::None);
+    QTRY_VERIFY(shows(hub, u"Mail: checked every 5 min"_s));
     // One that has begun is not cut short.
     now = computer;
     if (isMemoryShort) { memory.available = Gigabyte / 2; }
@@ -6645,6 +6734,7 @@ void TestAppHub::whatPausesTheChecks()
     QCOMPARE(hub.badge(u"mail"_s), 5);
     QTRY_COMPARE(hub.app->lookPause(), pause);
     QCOMPARE(hub.badge(u"mail"_s), 5);                      // It stays what it was.
+    QTRY_VERIFY(shows(hub, u"Mail: 5 unread, "_s + said));
 }
 
 void TestAppHub::nothingIsCheckedWithoutAnOpenApp()
@@ -6700,7 +6790,7 @@ void TestAppHub::openingAnAppTakesItsCheckOver()
     QCOMPARE(hub.badge(u"mail"_s), 0);
     const int made = hub.log.views.created;
     if (isOpened) { hub.app->selectService(u"mail"_s); }
-    else { hub.app->setKeepAlive(u"mail"_s, true); }
+    else { hub.app->setWhenUnused(u"mail"_s, WhenUnused::StayAwake); }
     QCOMPARE(hub.page(u"mail"_s), page);
     QCOMPARE(hub.badge(u"mail"_s), 3);
     QCOMPARE(page->mutes, (QList<bool> { true, false }));
@@ -6713,7 +6803,7 @@ void TestAppHub::openingAnAppTakesItsCheckOver()
 
     const QPointer<Page> own = page;
     hub.app->selectService(u"one"_s);
-    hub.app->setKeepAlive(u"mail"_s, false);
+    hub.app->setWhenUnused(u"mail"_s, WhenUnused::Check);
     hub.app->sleepService(u"mail"_s);
     QTRY_VERIFY(!own);
     QCOMPARE(hub.badge(u"mail"_s), 4);
@@ -6745,19 +6835,28 @@ void TestAppHub::checksThatReadNothingAreSaidOnce()
     }
     QTRY_COMPARE(server.bodies, QStringList { text });
     QCOMPARE(hub.badge(u"mail"_s), 0);
+    QTRY_VERIFY(shows(hub, u"Mail: can't be checked right now"_s));
     QCOMPARE(hub.app->services().state(u"mail"_s).status, ServiceStatus::Unloaded); // Nobody has opened it, so nothing is wrong with it.
     QVERIFY(!checkOf(hub, u"mail"_s, 100));                 // Now it has an hour.
 
     // The PC goes to sleep and comes back: one at once, as soon as there is a network again.
-    QTRY_VERIFY(system.isAskedToWait());
-    emit system.PrepareForSleep(true);
-    QTRY_COMPARE(hub.app->lookPause(), LookPause::Unsaid);
-    emit system.PrepareForSleep(false);
-    QVERIFY(!checkOf(hub, u"mail"_s, 1000));
-    QVERIFY(checkOf(hub, u"mail"_s, 20000));
+    const auto nextAfterSleep = [&]
+    {
+        if (!QTest::qWaitFor([&] { return system.isAskedToWait(); })) { return false; }
+        emit system.PrepareForSleep(true);
+        if (!QTest::qWaitFor([&] { return hub.app->lookPause() == LookPause::Unsaid; })) { return false; }
+        emit system.PrepareForSleep(false);
+        return !checkOf(hub, u"mail"_s, 1000) && checkOf(hub, u"mail"_s, 20000);
+    };
+    QVERIFY(nextAfterSleep());
     QVERIFY(fails());
     QTest::qWait(50);
     QCOMPARE(server.bodies.size(), 1);
+
+    // One that reads something, though the number is the same.
+    QVERIFY(nextAfterSleep());
+    QVERIFY(reads(hub, 0));
+    QTRY_VERIFY(shows(hub, u"Mail: checked every 5 min"_s));
 
     // An app that may not send alerts says it in the window.
     Fixture quiet([](HubConfig& config)
@@ -6807,6 +6906,12 @@ void TestAppHub::aCheckFindsTheAppSignedOut()
     QCOMPARE(server.bodies.size(), 1);
 
     // As soon as somebody has signed in, all is as before.
+    hub.app->selectService(u"mail"_s);
+    hub.page(u"mail"_s)->reportCommit(MailSignIn);
+    hub.app->selectService(u"one"_s);
+    hub.app->sleepService(u"mail"_s);
+    QTRY_COMPARE(hub.message(), u"Mail is asleep. Signed out: no alerts until you sign in."_s); // Nothing of checks, for there are none.
+    QVERIFY(!checkOf(hub, u"mail"_s, 100));
     hub.app->selectService(u"mail"_s);
     hub.page(u"mail"_s)->reportCommit(MailSignIn);
     hub.page(u"mail"_s)->reportCommit(MailInbox);

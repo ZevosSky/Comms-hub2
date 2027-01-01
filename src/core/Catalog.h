@@ -69,7 +69,10 @@ const App* forAddress(const QUrl& typed);  ///< The only look-up from outside. N
 const App* byKey(QStringView key);         ///< For the seven built-in ids only.
 const App* rowOf(const Service& service);  ///< A built-in app keeps its row when the user has changed its address.
 
-/** Whether it is checked every few minutes while it sleeps, see Looks.h. Everything asks here: the setting alone does not decide. */
+/** Whether it can be checked every few minutes while it sleeps, see Looks.h. Only then the user has that choice. */
+bool canBeChecked(const Service& service);
+WhenUnused whenUnused(const Service& service); ///< What the user has chosen.
+/** Whether it is checked. Everything asks here: the setting alone does not decide. */
 bool checks(const Service& service);
 
 bool isChoice(const App& app);             ///< Whether its picture is one of those to choose from in the form.

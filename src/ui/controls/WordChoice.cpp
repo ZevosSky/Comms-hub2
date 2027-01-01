@@ -27,6 +27,7 @@ constexpr int Across = 7;                               // A word can be pressed
 constexpr int Along = 4;
 constexpr int RingGap = 6;                              // From the word to the outside of the ring.
 constexpr int LineGap = 2;
+constexpr int LabelGap = 7;                             // Below the label, when the words stand there: the drop keeps off it.
 constexpr int DropAcross = 7;                           // From the word to the edge of its drop.
 constexpr int DropAlong = 3;
 
@@ -134,8 +135,13 @@ void WordChoice::setWords(const QStringList& words, const QStringList& names, co
     updateGeometry();
 }
 
-void WordChoice::setChosen(int option)
+void WordChoice::setChosen(int option, const QString& meaning)
 {
+    // Before the focus goes there, or the old one is read out.
+    for (qsizetype i = 0; i < m_words.size(); ++i)
+    {
+        m_words.at(i)->setAccessibleDescription(i != option || meaning.isEmpty() ? m_label : m_label + QStringLiteral(". ") + meaning);
+    }
     if (m_chosen == option || option < 0 || option >= m_words.size()) { return; }
     Word* before = m_chosen >= 0 ? m_words.at(m_chosen) : m_words.front();
     Word* now = m_words.at(option);
@@ -176,7 +182,7 @@ int WordChoice::place(int width, bool apply) const
     const double label = textblock::width(m_label, theme.font(Text::Body));
     const bool beside = label + 16 + all <= text;
     int x = beside ? rows::Padding + text - all : rows::Padding;
-    int y = free / 2 + (beside ? 0 : textblock::measure(m_label, theme.font(Text::Body), text).lines * line + LineGap);
+    int y = free / 2 + (beside ? 0 : textblock::measure(m_label, theme.font(Text::Body), text).lines * line + LabelGap);
     for (Word* word : m_words)
     {
         const int wide = word->wide();

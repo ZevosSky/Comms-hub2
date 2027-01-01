@@ -178,7 +178,7 @@ int TypePanel::layOut()
                 }
                 y += high + 4;
             }
-            if (!group.items.isEmpty() && isName(group.items.front())) { y = layOutWords(group, y, m_names); }
+            if (!group.items.isEmpty() && std::ranges::all_of(group.items, isName)) { y = layOutWords(group, y, m_names); }
             else
             {
                 for (qsizetype i = 0; i < group.items.size(); ++i)

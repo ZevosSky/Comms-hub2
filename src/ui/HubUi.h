@@ -4,6 +4,7 @@
  */
 #pragma once
 
+#include "core/Looks.h"
 #include "core/ServiceManager.h"
 #include "core/Types.h"
 
@@ -25,6 +26,9 @@ struct ServiceRow
     bool hasRememberedPermissions = false;
     QUrl pageOrigin;              ///< Where the page really is. Empty when not loaded.
     bool pageIsForeign = false;   ///< On neither the app's own site nor a sign-in page: what it shows is not the app.
+    bool isChecked = false;       ///< Every few minutes while it sleeps, as far as its switches go. Only then the next two mean something.
+    LookPause checkPause = LookPause::None;
+    bool cantBeChecked = false;   ///< The last checks have read nothing.
 };
 
 struct UpdateInfo
@@ -136,7 +140,6 @@ struct ServiceDraft
     QString icon;         ///< "builtin:<key>", an existing icon name, or empty to keep it.
     QString iconFile;     ///< A picture the user just picked, still outside the icons folder.
     bool enabled = true;
-    bool keepAlive = false;
 };
 
 class HubActions
@@ -150,7 +153,7 @@ public:
     virtual QString saveService(const ServiceDraft& draft) = 0;
     virtual void removeService(const QString& id, bool deleteData) = 0; ///< Built-ins are hidden instead.
     virtual void setServiceEnabled(const QString& id, bool enabled) = 0;
-    virtual void setKeepAlive(const QString& id, bool keepAlive) = 0;
+    virtual void setWhenUnused(const QString& id, WhenUnused way) = 0;
     virtual void setServiceNotifications(const QString& id, const NotificationSettings& settings) = 0;
     virtual void setZoom(const QString& id, double factor) = 0;
     virtual void sleepService(const QString& id) = 0;

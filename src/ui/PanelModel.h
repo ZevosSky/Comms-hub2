@@ -24,7 +24,7 @@ enum class Verb
 {
     None,
     Open, Reload, Edit, OpenInBrowser, Hide, Show, Remove, Sleep, ResetPermissions, ClearData,
-    AppPopups, UnreadCount, StayAwake, TestAlert, Zoom, Move,
+    AppPopups, UnreadCount, WhenUnused, TestAlert, Zoom, Move,
     AllPopups, IdleSleep, SleepAfter, SlowPages, Appearance, Theme, SystemTitleBar, DockHeight,
     EncryptSignIns, OpenedWith, ChangePassphrase, KeepRunning, AtLogin, InTray, AskDownloads, CheckForUpdates, OpenUpdate, InstallUpdate,
     RestartForUpdate, InstallUpdates,
@@ -35,7 +35,7 @@ struct Action
 {
     Verb verb = Verb::None;
     QString app {};             ///< An app's id or a program's, or empty.
-    /** Switches: the new bool. Choices: the option's value. Steppers: -1, +1, or invalid for "back to normal". */
+    /** Switches: the new bool. Choices: the option's value. WhenUnused: always that, as an int. Steppers: -1, +1, or invalid for "back to normal". */
     QVariant value {};
     bool operator==(const Action&) const = default;
 };
@@ -81,7 +81,7 @@ struct Item
     QString value {};           ///< The answer at the right edge.
     QString badge {};           ///< "12", or empty.
     QString badgeText {};       ///< "12 unread".
-    QString tip {};
+    QString tip {};             ///< Of a choice only for a screen reader: what the chosen option means, which stands in the group's note.
     bool trouble = false;       ///< The detail (or the header's value) tells of something wrong.
     bool open = false;          ///< The app on the page.
     bool on = false;

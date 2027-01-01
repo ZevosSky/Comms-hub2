@@ -488,7 +488,7 @@ protected:
     {
         QStringList options;
         for (const panel::Option& option : item.options) { options.append(option.text); }
-        m_control->setOptions(options, item.chosen);
+        m_control->setOptions(options, item.chosen, item.tip);
         m_control->setAvailable(item.enabled);
     }
 };
@@ -513,7 +513,7 @@ protected:
             names.append(option.text);
         }
         m_control->setWords(words, names, item.unit);
-        m_control->setChosen(item.chosen);
+        m_control->setChosen(item.chosen, item.tip);
         m_control->setAvailable(item.enabled);
     }
 };
@@ -552,7 +552,7 @@ protected:
 
 } // namespace
 
-bool standsInColumns(const Item& item) { return item.kind == Kind::RestingApp && item.command.text.isEmpty(); }
+bool standsInColumns(const Item& item) { return item.kind == Kind::RestingApp && item.command.text.isEmpty() && item.detail.isEmpty(); }
 
 bool canShow(const PanelRow& row, const Item& item)
 {

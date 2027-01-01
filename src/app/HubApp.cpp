@@ -803,7 +803,10 @@ void HubApp::onServiceState(const QString& id)
         const bool overtaken = state.protection == Protection::Popup || state.protection == Protection::Active
             || state.status == ServiceStatus::Disabled || state.status == ServiceStatus::Error;
         const Service* owner = service(id);
-        if (state.status == ServiceStatus::Sleeping && owner) { showStatus(words::fellAsleep(*owner)); }
+        if (state.status == ServiceStatus::Sleeping && owner)
+        {
+            showStatus(isChecked(*owner) ? words::isNowChecked(*snapshot().find(id)) : words::fellAsleep(*owner));
+        }
         if (state.status == ServiceStatus::Sleeping || overtaken) { m_sleepAsked.remove(id); }
     }
     if (id == m_config->config().settings.activeServiceId && (!m_presented || m_presented != m_manager->activeView())) { presentPage(); }
@@ -887,7 +890,7 @@ void HubApp::tellOfSleep()
         updateService(id, [](Service& service) { service.toldOfSleep = true; });
         showStatus(text, Tone::Info, { u"Stay awake"_s, [this, id]()
         {
-            if (const Service* wanted = service(id); wanted && wanted->enabled) { setKeepAlive(id, true); }
+            if (const Service* wanted = service(id); wanted && wanted->enabled) { setWhenUnused(id, WhenUnused::StayAwake); }
         } });
     });
 }
@@ -928,6 +931,9 @@ HubSnapshot HubApp::snapshot() const
             row.pageIsForeign = !isOwnSite(view->url(), service) && !url::isSignInPage(view->url(), service);
         }
         row.hasRememberedPermissions = !config.permissions.value(service.id).isEmpty();
+        row.isChecked = isChecked(service);
+        row.checkPause = m_lookPause;
+        row.cantBeChecked = m_looks.isStuck(service.id);
         shot.services.append(row);
     }
     shot.programs = config.programs;
@@ -1133,7 +1139,6 @@ QString HubApp::saveService(const ServiceDraft& draft)
     else if (!draft.icon.isEmpty()) { next.icon = draft.icon; }
     else if (isNew) { next.icon = u"builtin:globe"_s; }
     next.enabled = draft.enabled;
-    next.keepAlive = draft.keepAlive && draft.enabled;
     if (isNew) { next.id = u"app-"_s + QUuid::createUuid().toString(QUuid::Id128); }
 
     // A new address and hiding close the page, so they wait for the answer. The rest is saved at once.
@@ -1146,7 +1151,6 @@ QString HubApp::saveService(const ServiceDraft& draft)
     {
         next.url = existing->url;
         next.enabled = true;
-        next.keepAlive = existing->keepAlive;
     }
 
     m_config->update([&](HubConfig& config)
@@ -1167,7 +1171,6 @@ QString HubApp::saveService(const ServiceDraft& draft)
         {
             service.url = wanted.url;
             service.enabled = wanted.enabled;
-            service.keepAlive = wanted.keepAlive;
         });
         if (moves) { setUnread(wanted.id, 0); }
         showStatus(u"Saved %1."_s.arg(wanted.name));
@@ -1245,17 +1248,18 @@ void HubApp::hideNow(const QString& id)
     const QString name = target->name;
     closePopups(id);
     forgetAlerts(id);
-    updateService(id, [](Service& service)
-    {
-        service.enabled = false;
-        service.keepAlive = false;
-    });
+    updateService(id, [](Service& service) { service.enabled = false; }); // Shown again, it is as it was.
     showStatus(words::hid(name));
 }
 
-void HubApp::setKeepAlive(const QString& id, bool keepAlive)
+void HubApp::setWhenUnused(const QString& id, WhenUnused way)
 {
-    updateService(id, [&](Service& service) { service.keepAlive = keepAlive; });
+    updateService(id, [&](Service& service)
+    {
+        service.keepAlive = way == WhenUnused::StayAwake;
+        service.shortChecks = way == WhenUnused::Check;
+    });
+    if (way == WhenUnused::Check && m_looks.beat() != 0) { mayCheckNow(); } // If it has to wait, it says so at once.
 }
 
 void HubApp::setServiceNotifications(const QString& id, const NotificationSettings& settings)

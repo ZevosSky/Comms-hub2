@@ -16,11 +16,11 @@ namespace hub::words
 {
 
 /** What an app can do for the user now. Decides its group in the panel and its mark in the rail. */
-enum class Condition { Hidden, NotOpened, Asleep, Loading, Connected, SignedOut, Offline, Failed };
+enum class Condition { Hidden, NotOpened, Asleep, Checked, Loading, Connected, SignedOut, Offline, Failed };
 
 Condition condition(const ServiceRow& row);
 bool isTrouble(Condition condition);                      ///< Silent though the user counts on it.
-bool isResting(Condition condition);                      ///< Hidden, asleep or not opened: no page, no alerts.
+bool isResting(Condition condition);                      ///< Hidden, asleep, checked or not opened: no page.
 bool hasReminders(const Service& service);                ///< Google Calendar: more than messages is missed while it sleeps.
 bool hasAlerts(const Service& service);                   ///< All but Google Tasks. Of a page that nobody knows one cannot say that it has none.
 
@@ -40,6 +40,10 @@ QString describe(const programs::Program& program);       ///< The same for anot
 QString silent(const Service& service, bool signedOut);   ///< "Teams is signed out. Messages do not arrive."
 QString unread(int count);                                ///< "7 unread", for an alert. In full: "99+" twice would say nothing new.
 QString notChecked(const QString& name);                  ///< Three checks in a row have read nothing.
+QString checks(const ServiceRow& row);                    ///< How those of an app go, in brief: "checked every 5 min", "checks paused".
+QString whyNotChecked(const ServiceRow& row);             ///< "Checks paused: metered network.", or empty if nothing is in the way.
+QString pause(LookPause why);                             ///< Of that only "metered network".
+QString whenUnused(const ServiceRow& row, const Settings& settings); ///< What the user's choice means right now, below the three words.
 
 QString downloadProblem(DownloadProblem problem);         ///< One sentence, or empty when nobody knows.
 QString moreFiles(const QString& name, const QString& site); ///< Nobody clicked for them. `site` sends them and may be empty.
@@ -89,6 +93,7 @@ QString hadFrozenBriefly();
 
 // Messages. Each is one whole sentence with the app's name in it.
 QString fellAsleep(const Service& service, bool withButton = false); ///< The button keeps it awake, so the text need not say how.
+QString isNowChecked(const ServiceRow& row);              ///< The same for one that is checked.
 QString cannotSleep(const QString& name, const QString& why = {}); ///< `why` without a full stop.
 QString hid(const QString& name);
 QString isBack(const QString& name);

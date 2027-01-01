@@ -245,7 +245,7 @@ private slots:
         expect(buttonNamed(panel, QStringLiteral("Move down")), QStringLiteral("reorder discord,gmail,messenger,slack,teams,app-1,app-2"));
         expect(buttonNamed(panel, QStringLiteral("Move up")), QStringLiteral("reorder gmail,discord,messenger,slack,teams,app-1,app-2"));
         QVERIFY(!buttonNamed(panel, QStringLiteral("Move up"))->isEnabled());
-        expect(buttonNamed(panel, QStringLiteral("Stay awake for alerts")), QStringLiteral("keepAlive gmail 1"));
+        expect(buttonNamed(panel, QStringLiteral("Pop-up alerts")), QStringLiteral("notifications gmail 0 1"));
         expect(buttonNamed(panel, QStringLiteral("Put Slack to sleep")), QStringLiteral("sleep slack"));
         QVERIFY(!buttonNamed(panel, QStringLiteral("Put Teams to sleep"))); // asleep already
         QVERIFY(!buttonNamed(panel, QStringLiteral("Put Gmail to sleep"))); // the open app
@@ -569,6 +569,117 @@ private slots:
         QCOMPARE(after->height(), colours->height());       // One line each,
         after->resize(150, after->height());
         QVERIFY(after->heightForWidth(150) > colours->height()); // or more where they don't fit beside the text.
+    }
+
+    /** What an app does when nobody uses it, in either form of a choice, without the mouse. */
+    void whenNotInUse()
+    {
+        Shell shell;
+        MainWindow* window = shell.window.get();
+        PanelRow* way = row(window, QStringLiteral("app.awake"));
+        const QList<QRadioButton*> options = way->findChildren<QRadioButton*>();
+        const auto chosen = [&]
+        {
+            QStringList names;
+            for (const QRadioButton* one : options) { if (one->isChecked()) { names.append(one->accessibleName().isEmpty() ? one->text() : one->accessibleName()); } }
+            return names.join(u'|');
+        };
+        const auto says = [&](const char* line)
+        {
+            const QList<Label*> labels = window->findChildren<Label*>();
+            return std::ranges::any_of(labels, [&](const Label* one) { return one->isVisible() && one->text() == QLatin1String(line); });
+        };
+        // What the choice means stands below it. Who can't see that hears it where the keyboard is.
+        const auto means = [&](const char* line)
+        {
+            QAbstractButton* const head = way->findChild<WordChoice*>() ? nullptr : way->findChild<QAbstractButton*>();
+            const auto now = std::ranges::find_if(options, &QRadioButton::isChecked);
+            const QString before = head ? chosen() : QStringLiteral("When not in use");
+            return says(line) && (head ? head : *now)->accessibleDescription() == before + QStringLiteral(". ") + QLatin1String(line)
+                && std::ranges::count_if(options, [&](const QRadioButton* one) { return one->accessibleDescription().contains(QLatin1String(line)); }) == (head ? 0 : 1);
+        };
+        QCOMPARE(options.size(), 3);
+        QCOMPARE(chosen(), QStringLiteral("Sleep"));
+        QVERIFY(means("No alerts until you open it."));
+
+        shell.app.calls.clear();
+        const auto press = [&](Qt::Key key) { QTest::keyClick(window->focusWidget(), key); };
+        if (auto* words = way->findChild<WordChoice*>())
+        {
+            QCOMPARE(words->accessibleName(), QStringLiteral("When not in use"));
+            options[0]->setFocus(Qt::TabFocusReason);
+            press(Qt::Key_Right);
+            QCOMPARE(window->focusWidget(), options[1]);
+        }
+        else
+        {
+            QAbstractButton* const head = way->findChild<QAbstractButton*>();
+            QCOMPARE(head->accessibleName(), QStringLiteral("When not in use"));
+            head->setFocus(Qt::TabFocusReason);
+            press(Qt::Key_Space);
+            press(Qt::Key_Down);
+            QCOMPARE(window->focusWidget(), options[1]);
+            press(Qt::Key_Return);
+            QCOMPARE(window->focusWidget(), head);
+        }
+        QCOMPARE(shell.app.calls, QStringList { QStringLiteral("unused gmail check") });
+        QCOMPARE(chosen(), QStringLiteral("Check every 5 min"));
+        QVERIFY(means("On trial: alerts about 5 min late, little memory."));
+        // The choice stays, and what it means does not.
+        ServiceRow& gmail = *std::ranges::find(shell.app.snapshot.services, QStringLiteral("gmail"), [](const ServiceRow& one) { return one.service.id; });
+        gmail.checkPause = LookPause::Metered;
+        shell.app.draw();
+        QVERIFY(means("Checks paused: metered network."));
+        gmail.state.signedOut = true;
+        shell.app.draw();
+        QVERIFY(means("Signed out: no alerts until you sign in."));
+        gmail.state.signedOut = false;
+        gmail.checkPause = LookPause::None;
+        shell.app.draw();
+        QVERIFY(means("On trial: alerts about 5 min late, little memory."));
+
+        // Whatever it says, no row is lower than its text, also where the words have little room.
+        QVERIFY(atRest(window));
+        const int height = way->height();
+        shell.app.setWhenUnused(QStringLiteral("gmail"), WhenUnused::StayAwake);
+        QVERIFY(atRest(window));
+        QCOMPARE(way->height(), height);
+        if (!way->findChild<WordChoice*>()) { return; }
+        for (const int width : { way->width(), 230, 170 })
+        {
+            way->resize(width, way->heightForWidth(width));
+            QRegion taken;
+            for (const QRadioButton* one : options)
+            {
+                const QRect word = QRect(one->mapTo(way, QPoint()), one->size()).adjusted(7, 4, -7, -4); // Without what it reaches around the word.
+                QVERIFY2(way->rect().contains(word), qPrintable(QString::number(width)));
+                QVERIFY(!taken.intersects(word));
+                taken += word;
+            }
+        }
+    }
+
+    void aRemarkHasALineOfItsOwn()
+    {
+        Shell shell;
+        MainWindow* window = shell.window.get();
+        for (const bool isStuck : { false, true })
+        {
+            for (ServiceRow& entry : shell.app.snapshot.services)
+            {
+                if (entry.service.id != QLatin1String("slack") && entry.service.id != QLatin1String("teams")) { continue; }
+                entry.state.status = ServiceStatus::Sleeping;
+                entry.isChecked = true;
+                entry.cantBeChecked = isStuck && entry.service.id == QLatin1String("slack");
+            }
+            shell.app.draw();
+            QVERIFY(atRest(window));
+            const PanelRow* const slack = row(window, QStringLiteral("apps.slack"));
+            const PanelRow* const teams = row(window, QStringLiteral("apps.teams"));
+            QVERIFY(slack && teams);
+            QCOMPARE(slack->item().detail, isStuck ? QStringLiteral("can't be checked right now") : QString());
+            QCOMPARE(slack->y() == teams->y(), !isStuck);
+        }
     }
 
     void aChoiceComesIntoSight()
@@ -1337,13 +1448,13 @@ private slots:
     {
         Shell shell;
         shell.app.hosts.clear(); // The application ignores the change...
-        auto* toggle = buttonNamed(shell.window.get(), QStringLiteral("Stay awake for alerts"));
+        auto* toggle = buttonNamed(shell.window.get(), QStringLiteral("Pop-up alerts"));
         shell.app.calls.clear();
         click(toggle);
-        QCOMPARE(shell.app.calls, QStringList { QStringLiteral("keepAlive gmail 1") });
-        QVERIFY(!toggle->isChecked());
-        static_cast<PageHost&>(*shell.window).render(shell.app.snapshot); // ...or takes it.
+        QCOMPARE(shell.app.calls, QStringList { QStringLiteral("notifications gmail 0 1") });
         QVERIFY(toggle->isChecked());
+        static_cast<PageHost&>(*shell.window).render(shell.app.snapshot); // ...or takes it.
+        QVERIFY(!toggle->isChecked());
     }
 
     void saysWhereThePageIs()
@@ -1778,7 +1889,7 @@ private slots:
 
         QMenu* menu = open("gmail");
         QVERIFY(menu);
-        QCOMPARE(labels(menu), QStringLiteral("Reload|Sleep|Stay awake for alerts|Pop-up alerts|Edit…|Open in browser|Hide"));
+        QCOMPARE(labels(menu), QStringLiteral("Reload|Sleep|Check every 5 min|Stay awake for alerts|Pop-up alerts|Edit…|Open in browser|Hide"));
         QVERIFY(item(menu, QStringLiteral("Reload"))->isEnabled());
         QVERIFY(!item(menu, QStringLiteral("Sleep"))->isEnabled()); // the selected app never sleeps
         QVERIFY(item(menu, QStringLiteral("Pop-up alerts"))->isChecked());
@@ -1793,7 +1904,7 @@ private slots:
         item(menu, QStringLiteral("Stay awake for alerts"))->trigger();
         item(menu, QStringLiteral("Pop-up alerts"))->trigger();
         item(menu, QStringLiteral("Open in browser"))->trigger();
-        QCOMPARE(shell.app.calls.join(u'|'), QStringLiteral("sleep slack|keepAlive slack 1|notifications slack 0 1|browser slack"));
+        QCOMPARE(shell.app.calls.join(u'|'), QStringLiteral("sleep slack|unused slack awake|notifications slack 0 1|browser slack"));
         menu->close();
 
         menu = open("slack");

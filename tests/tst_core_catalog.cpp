@@ -298,6 +298,20 @@ private slots:
         QVERIFY(!checks([](Service& gmail) { gmail.notifications = { false, false }; }));
         QVERIFY(checks([](Service& gmail) { gmail.notifications = { false, true }; }));
         QVERIFY(checks([](Service& gmail) { gmail.notifications = { true, false }; }));
+
+        // What the user has chosen, and whether there is that choice at all.
+        Service mail = builtInServices().first();
+        QVERIFY(catalog::canBeChecked(mail));
+        QCOMPARE(catalog::whenUnused(mail), WhenUnused::Sleep);
+        mail.shortChecks = true;
+        mail.notifications = { false, false };
+        QCOMPARE(catalog::whenUnused(mail), WhenUnused::Check);
+        mail.keepAlive = true;
+        QCOMPARE(catalog::whenUnused(mail), WhenUnused::StayAwake);
+        mail.keepAlive = false;
+        mail.url = QUrl(u"https://example.com/"_s);
+        QVERIFY(!catalog::canBeChecked(mail));
+        QCOMPARE(catalog::whenUnused(mail), WhenUnused::Sleep);
     }
 };
 

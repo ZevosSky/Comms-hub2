@@ -133,7 +133,10 @@ public:
         if (enabled) { change(id, [](Service& one) { one.enabled = true; }); }
         else { isSure = false; }                            // It may hold something, so it is asked first.
     }
-    void setKeepAlive(const QString& id, bool keepAlive) override { change(id, [=](Service& one) { one.keepAlive = keepAlive; }); }
+    void setWhenUnused(const QString& id, WhenUnused way) override
+    {
+        change(id, [=](Service& one) { one.keepAlive = way == WhenUnused::StayAwake; one.shortChecks = way == WhenUnused::Check; });
+    }
     void setServiceNotifications(const QString& id, const NotificationSettings& settings) override { change(id, [&](Service& one) { one.notifications = settings; }); }
     void setZoom(const QString& id, double factor) override { change(id, [=](Service& one) { one.zoom = factor; }); }
     void sleepService(const QString&) override { isSure = false; }
@@ -473,7 +476,6 @@ void Presses::hide(Facts& facts, const QString& app)
     const auto found = std::ranges::find(facts.services, app, &Service::id);
     if (found == facts.services.end() || !found->enabled) { return; }
     found->enabled = false;
-    found->keepAlive = false;
     if (facts.settings.activeServiceId != app) { return; }
     const auto first = std::ranges::find(facts.services, true, &Service::enabled);
     facts.settings.activeServiceId = first == facts.services.end() ? QString() : first->id;

@@ -85,6 +85,13 @@ void HubApp::followChecks()
     else if (!m_lookTimer.isActive() || m_lookTimer.interval() != beat) { m_lookTimer.start(beat); }
 }
 
+bool HubApp::mayCheckNow()
+{
+    const LookPause now = pauseOf(surroundings(), m_options.lookTimes);
+    if (std::exchange(m_lookPause, now) != now) { scheduleRender(); }
+    return now == LookPause::None;
+}
+
 void HubApp::beatChecks()
 {
     if (m_closing || m_isLeaving || m_looks.beat() == 0) { return; }
@@ -96,8 +103,7 @@ void HubApp::beatChecks()
         followChecks();
         return;
     }
-    m_lookPause = pauseOf(surroundings(), m_options.lookTimes);
-    if (m_lookPause != LookPause::None) { return; }
+    if (!mayCheckNow()) { return; }
     for (const QString& id : m_looks.due(now))
     {
         const Service* const owner = service(id);
@@ -121,6 +127,7 @@ void HubApp::onChecked(const Looks::Found& found)
 {
     const QString id = found.id;
     const bool isSignedOut = found.result == Looks::Result::SignedOut;
+    scheduleRender();                                       // Whether it can be checked stands in the list.
     m_manager->endLook(id, isSignedOut ? LookEnd::SignedOut : found.isMore ? LookEnd::ToHome : LookEnd::Plain);
     if (found.number) { setUnread(id, *found.number); }
     if (found.result == Looks::Result::Read) { m_silence.remove(id); } // Somebody has signed in, perhaps through another app.

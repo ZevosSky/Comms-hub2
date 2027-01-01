@@ -133,7 +133,7 @@ public:
     void removeService(const QString& id, bool deleteData) override;
     void clearData(const QString& id) override;
     void setServiceEnabled(const QString& id, bool enabled) override;
-    void setKeepAlive(const QString& id, bool keepAlive) override;
+    void setWhenUnused(const QString& id, WhenUnused way) override;
     void setServiceNotifications(const QString& id, const NotificationSettings& settings) override;
     void setZoom(const QString& id, double factor) override;
     void sleepService(const QString& id) override;
@@ -355,6 +355,7 @@ private:
     bool isLook(const WebView& view) const;            ///< The page of a check, which nobody has asked for and nobody sees.
     Surroundings surroundings() const;
     void followChecks();
+    bool mayCheckNow();                                ///< And notes what speaks against it.
     void beatChecks();
     void followTakeover(const QString& id);
     void onChecked(const Looks::Found& found);

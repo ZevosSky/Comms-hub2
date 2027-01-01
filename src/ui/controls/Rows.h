@@ -72,7 +72,8 @@ class ChoiceRow : public QWidget
 
 public:
     ChoiceRow(const QString& text, QWidget* parent);
-    void setOptions(const QStringList& options, int chosen);
+    /** `meaning` is what the chosen one means. It is not shown, only said after the value. */
+    void setOptions(const QStringList& options, int chosen, const QString& meaning = {});
     void setAvailable(bool available);
     void setOpen(bool open);
     bool isOpen() const { return m_open; }

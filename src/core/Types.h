@@ -32,7 +32,7 @@ struct Service
     QString icon;               ///< "builtin:<key>" or a file name inside the icons folder. Never a path from outside.
     bool builtIn = false;
     bool enabled = true;
-    bool keepAlive = false;
+    bool keepAlive = false;     ///< Wins over shortChecks.
     bool badgeFromTitle = true; ///< False for apps whose title never carries a count (Slack).
     double zoom = 1.0;          ///< 0.5 .. 2.0
     QString userAgent;          ///< Empty: the engine's own, see userAgentFor().
@@ -41,6 +41,9 @@ struct Service
     bool shortChecks = false;   ///< Its unread number is to be read every few minutes while it sleeps. Ask catalog::checks().
     bool operator==(const Service&) const = default;
 };
+
+/** What an app does when nobody uses it. In the settings these are two fields: an older program knows only keepAlive, and lets the app sleep. */
+enum class WhenUnused { Sleep, Check, StayAwake };
 
 enum class WindowMode { Full, Dock };
 enum class DockCorner { TopLeft, TopRight, BottomLeft, BottomRight };

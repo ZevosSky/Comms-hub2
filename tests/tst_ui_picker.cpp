@@ -359,7 +359,6 @@ private slots:
         QCOMPARE(start.draft.name, QStringLiteral("Google Messages"));
         QCOMPARE(start.draft.address, QStringLiteral("https://messages.google.com/web/"));
         QCOMPARE(start.draft.icon, QStringLiteral("builtin:globe"));
-        QVERIFY(!start.draft.keepAlive);                    // As Discord and Messenger begin.
         for (const char* front : { "messages.google.com", "https://messages.google.com/", "http://messages.google.com" })
         {
             QCOMPARE(begin(front).draft.address, QStringLiteral("https://messages.google.com/web/"));

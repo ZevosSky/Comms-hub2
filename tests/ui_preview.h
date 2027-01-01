@@ -175,10 +175,16 @@ public:
         change(id, [&](hub::ServiceRow& entry) { entry.service.enabled = enabled; });
         note(QStringLiteral("enable %1 %2").arg(id).arg(enabled));
     }
-    void setKeepAlive(const QString& id, bool keepAlive) override
+    void setWhenUnused(const QString& id, hub::WhenUnused way) override
     {
-        change(id, [&](hub::ServiceRow& entry) { entry.service.keepAlive = keepAlive; });
-        note(QStringLiteral("keepAlive %1 %2").arg(id).arg(keepAlive));
+        change(id, [&](hub::ServiceRow& entry)
+        {
+            entry.service.keepAlive = way == hub::WhenUnused::StayAwake;
+            entry.service.shortChecks = entry.isChecked = way == hub::WhenUnused::Check;
+        });
+        const QString word = way == hub::WhenUnused::StayAwake ? QStringLiteral("awake")
+            : way == hub::WhenUnused::Check ? QStringLiteral("check") : QStringLiteral("sleep");
+        note(QStringLiteral("unused %1 %2").arg(id, word));
     }
     void setServiceNotifications(const QString& id, const hub::NotificationSettings& settings) override
     {

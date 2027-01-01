@@ -526,6 +526,7 @@ QJsonObject serviceToJson(const Service& service)
                                                       { "badge"_L1, service.notifications.badgeEnabled } });
     }
     if (service.toldOfSleep != blank.toldOfSleep) { json.insert("toldOfSleep"_L1, service.toldOfSleep); }
+    if (service.shortChecks != blank.shortChecks) { json.insert("shortChecks"_L1, service.shortChecks); }
     return json;
 }
 
@@ -1221,6 +1222,7 @@ HubConfig configFromJson(const QJsonObject& json)
         service.notifications.desktopEnabled = notifications["desktop"_L1].toBool(true);
         service.notifications.badgeEnabled = notifications["badge"_L1].toBool(true);
         service.toldOfSleep = stored["toldOfSleep"_L1].toBool(service.toldOfSleep);
+        service.shortChecks = stored["shortChecks"_L1].toBool(service.shortChecks);
         raw.services.append(service);
     }
     const QJsonArray programs = json["programs"_L1].toArray();

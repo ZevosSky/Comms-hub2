@@ -61,12 +61,16 @@ struct App
     bool wakesAtHome = false;              ///< Inner addresses expire: a new page opens at the app's own address.
     bool offered = false;                  ///< In the resting list. The table's order is the list's order.
     bool isChat = false;                   ///< Messages and not mail: who looks for "mail" does not mean it.
+    bool isChecked = false;                ///< May be opened out of sight for its number: the title says it, 0 too, and nobody notices. See Looks.h.
 };
 
 std::span<const App> all();
 const App* forAddress(const QUrl& typed);  ///< The only look-up from outside. Null: not a ready-made one.
 const App* byKey(QStringView key);         ///< For the seven built-in ids only.
 const App* rowOf(const Service& service);  ///< A built-in app keeps its row when the user has changed its address.
+
+/** Whether it is checked every few minutes while it sleeps, see Looks.h. Everything asks here: the setting alone does not decide. */
+bool checks(const Service& service);
 
 bool isChoice(const App& app);             ///< Whether its picture is one of those to choose from in the form.
 /** What is saved as its icon: that picture, or "builtin:globe". This means no picture of one's own, and then the address

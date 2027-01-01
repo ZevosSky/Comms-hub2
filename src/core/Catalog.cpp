@@ -153,7 +153,7 @@ std::span<const App> all()
 {
     static const App apps[] {
         { .key = "gmail"_L1, .name = u"Gmail"_s, .address = QUrl(u"https://mail.google.com/mail/"_s), .at = GmailAt, .sisters = GmailSisters,
-          .signIn = GoogleSignIn, .words = GmailWords, .mailboxes = GmailMailboxes, .title = Title::Gmail, .offered = true },
+          .signIn = GoogleSignIn, .words = GmailWords, .mailboxes = GmailMailboxes, .title = Title::Gmail, .offered = true, .isChecked = true },
         { .key = "outlook"_L1, .name = u"Outlook"_s, .address = QUrl(u"https://outlook.live.com/mail/0/"_s), .at = OutlookAt,
           .windows = OutlookWindows, .signIn = OutlookSignIn, .words = OutlookWords, .mailboxes = OutlookMailboxes, .title = Title::None,
           .onlyNamed = true, .offered = true },
@@ -212,6 +212,15 @@ const App* byKey(QStringView key)
 const App* rowOf(const Service& service)
 {
     return service.builtIn ? byKey(service.id) : forAddress(service.url);
+}
+
+bool checks(const Service& service)
+{
+    if (!service.shortChecks || service.keepAlive) { return false; }
+    // By its address, or a built-in app that now leads elsewhere would be opened there.
+    const App* const app = forAddress(service.url);
+    const bool hasUse = service.notifications.desktopEnabled || service.notifications.badgeEnabled;
+    return app && app->isChecked && service.badgeFromTitle && hasUse;
 }
 
 QUrl homeOf(const QUrl& typed)

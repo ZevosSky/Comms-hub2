@@ -12,12 +12,42 @@ runs, standby, real memory use, and, with the owner at the keyboard, real accoun
 
 **Where this stands:** the second look was on 2027-01-01, with run 53087915622 (build 57), on a PC with one screen: [the report](WINDOWS-REPORT-2027-01-01.md). Of the five
 faults of the first one ([issue 1](https://github.com/ZevosSky/Comms-hub2/issues/1)) four are gone; the build with Visual Studio 2022 was not tried. Google, Discord and
-Messenger let the owner sign in. What is left, the most important first:
+Messenger let the owner sign in. A third look, with run 53183515461 (build 65), has begun.
 
-1. Whether those sign-ins last, over a new start and over night. The owner sees that alone. Ask them.
-2. What was wrong the second time and can be seen with an empty folder: 7, 9 and 10 in 1.3. And the graphics process, 1.4.
-3. Of part 2 nearly all: alerts, sleep, standby, calls, Slack, Teams, a second monitor.
-4. Gmail checked every five minutes, 2.7. It has run on GitHub's Windows with a model service, on no real PC and with no real Gmail, and it comes only after the first point is answered with yes.
+## What is left before a release
+
+Take the newest build with a green tick, not older than run 53200098029 (build 66). New in it since build 65:
+
+- Edge that is still busy ending ("0x800700aa") is waited for, with and without "Encrypt sign-ins".
+- Gmail has "When not in use": Sleep, Check every 5 min (on trial), Stay awake.
+- An app that is hidden and shown again keeps its choice. Before, hiding switched "Stay awake for alerts" off.
+
+The most important first. The numbers lead to the parts below.
+
+| | Without an account | Right is |
+| --- | --- | --- |
+| 1 | The self-test, both ways, once each (1.2) | "Every check passed" |
+| 2 | The dock, one monitor is enough (2.4, number 2) | It reaches the corners, folds and opens, stays above other windows, makes way for a film that fills the screen, and comes back after it |
+| 3 | The question for a password (1.3, number 10), keys, and alerts with "Send test alert" | A click on an alert opens that app, from the full window, the dock and the tray |
+| 4 | The graphics process (1.4) | Any result is good. Do four hidden pages add to it? Does it give memory back after a large window? |
+| 5 | `--profile-dir` with a folder whose name holds `Zoë Łukasz 王`. Nobody has tried such a path on Windows | Apps open, and what a page has stored is there after a new start, also once with "Encrypt sign-ins" on and off again |
+| 6 | Gmail on "Check every 5 min", not signed in | The settings say "Signed out: no alerts until you sign in." The page opens once at most, for a short time, and not again |
+
+| | With the owner, who decides whether and when | Right is |
+| --- | --- | --- |
+| 7 | The owner installs the newest build over the one they have | Signed in everywhere, at once, after a new start and on the next morning |
+| 8 | An unsent mail (2.3, number 1) | Gmail stays awake, "Quit" asks, and the text is still there |
+| 9 | Standby (2.3, number 5) | The pages come back by themselves, no black areas |
+| 10 | A real alert from a chat app, and whether any comes from Messenger (2.3, number 3) | An alert. For Messenger both answers are fine |
+| 11 | A call or a stream in Discord (2.2, number 5). Slack and Teams only if they use them | Heard and seen, without stutter |
+| 12 | "Start at login", then a restart of the PC | In the tray, once, signed in |
+| 13 | After 7: Gmail checked every five minutes, best with a second account (2.7). GitHub's Windows has run it with a model service, no real PC yet | As in 2.7 |
+
+**Good to have, but a release does not wait for it:** the old app beside the new one (2.5, number 2), because there is no fair figure with a real graphics card yet, and
+"Encrypt sign-ins" with real accounts, which stays off and is called a trial.
+
+**Known, and meant to be so:** when you change to another app, the old page stays until the new one has drawn, half a second at most. So a change can take a little longer than
+in build 57. If a page needs longer than that, its plain ground shows for a moment.
 
 The update comes later, with a practice release. Installing and "Start at login" are on the owner's list.
 

@@ -744,8 +744,8 @@ struct ServiceManager::Private
         }
         for (const auto& item : q->m_entries)
         {
-            // One that only starts over is open again by now.
-            if (!std::exchange(item.second->dozedOff, false) || item.second->serial != 0) { continue; }
+            // One that only starts over is open again by now, or has no page because that failed. Or somebody has hidden it meanwhile.
+            if (!std::exchange(item.second->dozedOff, false) || stateOf(*item.second).status != ServiceStatus::Sleeping) { continue; }
             const QString id = item.first;
             emit q->fellAsleep(id);
             return true;

@@ -529,6 +529,19 @@ void LifecycleTest::onlyWhatFallsAsleepByItselfIsAnnounced()
     h.manager->sleepOldest(0);
     Harness::pump();
     QCOMPARE(h.dozedOff, QStringList({ u"a"_s, u"a"_s }));
+
+    // One that is hidden at that very moment does not sleep any more.
+    use();
+    QObject::connect(h.manager.get(), &ServiceManager::stateChanged, h.manager.get(), [&h](const QString& id)
+    {
+        if (!h.asleep(id)) { return; }
+        h.service(id).enabled = false;
+        h.manager->sync(h.config);
+    });
+    h.manager->sleepOldest(0);
+    Harness::pump();
+    QCOMPARE(h.status(u"a"_s), ServiceStatus::Disabled);
+    QCOMPARE(h.dozedOff.size(), 2);
 }
 
 void LifecycleTest::whenMemoryRunsShortTheOldestGoesFirst()
@@ -3167,7 +3180,7 @@ void LifecycleTest::misbehavingPagesNeverLeak()
         case 12: if (random.bounded(3) == 0) { h.manager->popupOpened(id); } break;
         case 13: h.manager->popupClosed(id); break;
         case 14: h.manager->protectCapture(id); break;
-        case 15: if (page) { page->reportCrash(u"crashed"_s); } break;
+        case 15: if (page) { if (random.bounded(3) == 0) { page->reportRefusal(); } else { page->reportCrash(u"crashed"_s); } } break;
         case 16: if (page) { page->reportCommit(QUrl(u"https://mail.example.com/%1"_s.arg(random.bounded(100)))); } break;
         case 17: if (page) { page->reportAudible(random.bounded(3) == 0); } break;
         case 18: h.factoryFailures = random.bounded(3); break;

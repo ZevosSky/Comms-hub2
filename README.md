@@ -23,7 +23,9 @@ opened the public sign-in pages of some services. Nobody has signed in to a real
   day. Discord has refused the engine under either name with "Temporary Network Error", where Chrome and Firefox got its sign-in page. That was on
   GitHub's machines; nobody has tried it at home yet. If it happens to you, use Discord in your browser or its own program.
 - **Sign in once to each app,** and keep the program you use now until that has worked. Have your second factors and Messenger's PIN at hand, and expect
-  mails about a new device.
+  mails about a new device. If the program you use now is the old Comms Hub (Electron): when every app has stayed signed in here for a few days,
+  uninstall it and delete its folder, `%APPDATA%\Comms Hub` or `~/.config/Comms Hub`. That holds a second set of your sign-ins. `Comms Hub Native` is
+  this program and its folder.
 - **An app that sleeps sends no alerts.** It falls asleep ten minutes after you have gone to another app, and after a start of Comms Hub it sends none
   until you open it. "Stay awake for alerts" in its right-click menu prevents both.
 - **An independent hobby project,** not connected with Google, Microsoft, Discord, Slack, Meta or any other service. They can refuse it at any time.

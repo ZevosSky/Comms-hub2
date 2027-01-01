@@ -913,6 +913,7 @@ void TestEdge::aTakenFolderIsWaitedFor_data()
     QTest::addColumn<HRESULT>("refusal");
     QTest::newRow("by a browser that has it for itself") << 0 << 3 << HRESULT(E_UNEXPECTED);
     QTest::newRow("by one with other switches") << 0 << 3 << HRESULT_FROM_WIN32(ERROR_INVALID_STATE);
+    QTest::newRow("by one in its last moments") << 0 << 3 << HRESULT_FROM_WIN32(ERROR_BUSY);
     QTest::newRow("said before there is any page") << 3 << 0 << HRESULT(E_UNEXPECTED);
 #endif
 }

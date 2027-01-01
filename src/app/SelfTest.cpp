@@ -2845,7 +2845,8 @@ QString SelfTest::endsInTheMiddle()
 /**
  * In its last moments a browser takes no page any more, but the file that says that it is there is still its own. The next one starts all the same,
  * waits for that file, and opens by itself the app that was used last. Here that one is encrypted. And here this test has the file, so that the last
- * browser is there for certain, and goes only when a page has waited for it.
+ * browser is there for certain, and goes only when a page has waited for it. Without the encryption nobody waits before asking. Edge then says that
+ * it is busy, and has to be asked again.
  */
 QString SelfTest::waitsForTheLastBrowser()
 {
@@ -2858,7 +2859,7 @@ QString SelfTest::waitsForTheLastBrowser()
     if (!waitFor([&]() { return !m_hub->services().view(m_a); })) { return u"the page of the first app did not close"_s; }
     if (const QString problem = endHub(); !problem.isEmpty()) { return problem; }
     m_vault->end(EncryptAll);
-    if (name.isEmpty() || !isEncrypted(m_a)) { return u"the app is not encrypted"_s; }
+    if (name.isEmpty() || (m_isToEncrypt && !isEncrypted(m_a))) { return u"the app is not encrypted"_s; }
 
     // As Chromium opens it.
     HANDLE lock = INVALID_HANDLE_VALUE;
@@ -2875,10 +2876,11 @@ QString SelfTest::waitsForTheLastBrowser()
     expect({ m_b });
     const qsizetype noted = s_notes.size();
     if (const QString problem = openHub(); !problem.isEmpty()) { return problem; }
-    const bool isWaitedFor = waitFor([noted]()
+    const auto count = [noted](QLatin1StringView words)
     {
-        return std::any_of(s_notes.cbegin() + noted, s_notes.cend(), [](const QString& note) { return note.contains("waits for the last browser to end"_L1); });
-    });
+        return std::count_if(s_notes.cbegin() + noted, s_notes.cend(), [words](const QString& note) { return note.contains(words); });
+    };
+    const bool isWaitedFor = !m_isToEncrypt || waitFor([&count]() { return count("waits for the last browser to end"_L1) > 0; });
     waitFor([]() { return false; }, LastMomentsMs);
     CloseHandle(std::exchange(lock, INVALID_HANDLE_VALUE));
     QElapsedTimer taken;
@@ -2886,7 +2888,7 @@ QString SelfTest::waitsForTheLastBrowser()
     QStringList problems;
     if (!isWaitedFor) { problems.append(u"no page waited for the last browser"_s); }
     if (const QString problem = comesBack(m_b, true); !problem.isEmpty()) { problems.append(m_b + u": "_s + problem); }
-    print(u"      the first page had loaded %1 ms after the last browser was gone"_s.arg(taken.elapsed()));
+    print(u"      the first page had loaded %1 ms after the last browser was gone, and Edge had refused %2"_s.arg(taken.elapsed()).arg(count("made no page"_L1)));
     expect({ m_a });
     m_hub->setServiceEnabled(m_a, true);
     m_hub->selectService(m_a);
@@ -3055,8 +3057,8 @@ int SelfTest::run()
         {
             check(u"an app that is signed out while it is encrypted stays signed out"_s, &SelfTest::forgetsWhatIsEncrypted);
             check(u"the program is ended by force while it encrypts and decrypts, and every app is signed in"_s, &SelfTest::endsInTheMiddle);
-            check(u"started again while the last browser still ends, every app is signed in"_s, &SelfTest::waitsForTheLastBrowser);
         }
+        if constexpr (OnWindows) { check(u"started again while the last browser still ends, every app is signed in"_s, &SelfTest::waitsForTheLastBrowser); }
         if (m_isToEncrypt) { check(u"the encryption is turned off and on again, and every app is signed in"_s, &SelfTest::turnsItOffAndOn); }
         // Windows itself checks certificates there, so no package can lack a part of that.
         if constexpr (!OnWindows) { check(u"a page with an untrusted certificate is refused"_s, &SelfTest::refusesCertificate); }

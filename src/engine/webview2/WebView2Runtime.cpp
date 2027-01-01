@@ -229,8 +229,9 @@ QString describeError(HRESULT result)
 bool isFolderTaken(HRESULT result)
 {
     static_assert(ProfileKeeper::LastThere == E_UNEXPECTED);
-    // The first is what a browser says that has the folder for itself, the second one that was started with other switches.
-    return result == E_UNEXPECTED || result == HRESULT_FROM_WIN32(ERROR_INVALID_STATE);
+    // The first is what a browser says that has the folder for itself, the second one that was started with other switches. The third is what we
+    // hear while one is in its last moments: it takes no page any more, and still has the file that says that it is there.
+    return result == E_UNEXPECTED || result == HRESULT_FROM_WIN32(ERROR_INVALID_STATE) || result == HRESULT_FROM_WIN32(ERROR_BUSY);
 }
 
 void drawWithoutGraphicsCard(bool isWithout)

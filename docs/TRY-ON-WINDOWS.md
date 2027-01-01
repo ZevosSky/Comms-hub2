@@ -72,6 +72,9 @@ These have no right or wrong. What you think of them decides.
 Open the same apps in the old program, wait three minutes, and read "Memory" in the Task Manager for the whole group. Quit it, and do the same with the new one. Edge's
 part may stand in a group of its own ("WebView2"). A rough figure is enough; the agent's list measures it exactly. Report the figures whichever way they come out.
 
+**What real apps need.** The settings show the memory of each app ("MB in use"). Note it for Gmail, Slack, Discord and Teams after five minutes, and which of them have "Stay
+awake for alerts" on. So far only test pages have been measured, and an app that stays awake keeps all of it all day.
+
 **With and without hardware acceleration** (10 minutes more). This needs build 57 or a newer one.
 
 1. Start Comms Hub as always, open the same three or four apps, with a stream or a film in one, wait three minutes. Note the memory and the processor time of the whole

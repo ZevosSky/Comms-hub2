@@ -49,4 +49,9 @@ endif()
 if(TARGET Qt6::WebEngineWidgets)
     add_executable(pages_lab EXCLUDE_FROM_ALL tests/lab/pages_lab.cpp resources/resources.qrc)
     target_link_libraries(pages_lab PRIVATE hub_engine Qt6::WebEngineWidgets)
+
+    # Brings about a freeze inside Qt WebEngine. tests/lab/freeze_lab.py runs it in all its ways.
+    add_executable(freeze_lab EXCLUDE_FROM_ALL tests/lab/freeze_lab.cpp tests/stress/LoopWatch.cpp resources/resources.qrc)
+    target_include_directories(freeze_lab PRIVATE tests/stress)
+    target_link_libraries(freeze_lab PRIVATE hub_engine Qt6::WebEngineWidgets Qt6::Test ${CMAKE_DL_LIBS})
 endif()

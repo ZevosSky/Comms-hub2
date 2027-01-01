@@ -764,7 +764,7 @@ installed already ask for just these.
 | `src/app` | The program: connects the three, and the desktop (tray, notifications, login item, updates) |
 | `src/update` | Which version starts and which one was the one before; whether a file of a release is genuine; in `root`, the program that installs one as root; in `tools`, the check for `release.yml` |
 | `src/starter` | `comms-hub.exe` for Windows: starts the newest version that works |
-| `tests` | Qt Test programs; `wayland` holds a small desktop for the dock, `windows` a test on a real one, `lab` questions to the real Edge, to Windows and to the finished Linux program |
+| `tests` | Qt Test programs; `wayland` holds a small desktop for the dock, `windows` a test on a real one, `lab` questions to the real Edge, to Windows, to Qt WebEngine and to the finished Linux program |
 
 To run the tests with memory checking (GCC or Clang):
 
@@ -791,6 +791,17 @@ The engine tests need a display and a user other than root and, on Ubuntu 23.10 
   writes, 40 times each. For before a release; the usual run does it twice.
 - `tests/powercut/README.md` says how to find out what a power cut leaves of the encrypted profiles, beside plain ones. That needs root, and
   switches nothing off.
+
+Qt WebEngine has a deadlock: on Linux the whole program can stop for ever while an app is opened. That needs pages that are drawn without
+"native buffers", above all with Nvidia's own driver. `freeze_lab` brings it about within seconds, in Qt's own views and in those of
+Comms Hub, so that it can be shown that something helps. Its script runs all of it in 15 minutes at most and ends with a table. It is no part of
+`ctest` and needs `gdb`, `Xvfb`, such a profile as above, and for the way through Vulkan the package `mesa-vulkan-drivers`:
+
+```bash
+ninja -C build-test freeze_lab
+tests/lab/freeze_lab.py build-test/freeze_lab --vulkan /usr/share/vulkan/icd.d/lvp_icd.json
+tests/lab/freeze_lab.py build-test/freeze_lab --here    # On the screen and the graphics card of this computer
+```
 
 On Windows there is one more test, for a real desktop: resolutions, scales, the tray, Explorer, windows of others on top,
 and "Leave this page?", which needs a real click. It moves the mouse, changes the resolution, restarts Explorer and takes

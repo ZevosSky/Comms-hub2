@@ -1,6 +1,6 @@
 name: Windows lab
 
-# By hand only, for what nobody can find out without a real Windows. One of nine things:
+# By hand only, for what nobody can find out without a real Windows. One of ten things:
 # The real Edge is asked what its documentation leaves open. That checks nothing, and its log is the result. The questions, and
 # how to read the lines, are at the top of tests/lab/webview2_lab.cpp.
 # With "self-test" the program is built instead, and only its self-test runs: ten minutes in place of half an hour. An app with something in
@@ -10,6 +10,9 @@ name: Windows lab
 # in, the program ends, and they come back again. The lines "a browser with two apps was ended by force" have the counts. It fails at the first
 # loss, and the lines before that say what lies on the disk: see src/app/SelfTestStorage.h. "storage-before" is the same without the remedy of
 # src/engine/common/StorageLogs.h. There a FAIL is what is expected, so the run fails only if the program did not come to its end.
+# With "checks" the short checks of a sleeping mail run against a model service that refuses an old sign-in: 300 of them in the program's own
+# times, and beside that the clicks, the open Calendar, the taken cookie file and 40 ends by force. In about half an hour. It fails when one
+# sign-in is lost. See the top of tests/tst_engine_checks.cpp, and letter M of the questions for what the same costs Edge.
 # With "full" the PC is filled first, as some users' are: 480 programs that have 250,000 things open. The log says what that costs whoever
 # puts a profile away, and what of it is slow: questions H and M at the top of tests/lab/disk_lab.cpp. Then the encrypted self-test runs in
 # that company. In about a quarter of an hour with the build, and it fails when the self-test does, or something that H and M decide says NO.
@@ -34,7 +37,7 @@ on:
   workflow_dispatch:
     inputs:
       questions:
-        description: Letters of the questions, A to L, or "all" (19 minutes). F to J take 7, K takes 4, L takes 5 and is best asked alone. Or "self-test", "full", "storage" or "storage-before"
+        description: Letters of the questions, A to M, or "all" (19 minutes). F to J take 7, K takes 4, L takes 5 and is best asked alone, M takes 7. Or "self-test", "full", "checks", "storage" or "storage-before"
         type: string
         default: FGHIJ
       desktop:
@@ -113,7 +116,7 @@ jobs:
     timeout-minutes: ${{ inputs.update && 75 || inputs.stress && 60 || 40 }}
     env:
       WHAT: ${{ inputs.memory && 'memory' || inputs.update && 'update' || inputs.stress && 'stress' || inputs.security != 'no' && 'security' || inputs.desktop && 'desktop'
-        || (inputs.questions == 'self-test' || inputs.questions == 'full') && inputs.questions || startsWith(inputs.questions, 'storage') && 'storage' || 'lab' }}
+        || (inputs.questions == 'self-test' || inputs.questions == 'full' || inputs.questions == 'checks') && inputs.questions || startsWith(inputs.questions, 'storage') && 'storage' || 'lab' }}
       NEEDS_STAGE: ${{ inputs.memory || inputs.update || inputs.security == 'no' && inputs.desktop != '' || inputs.security == 'hardening' || inputs.security == 'all' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -162,8 +165,8 @@ jobs:
             exit 0
           fi
           if [ -z "$DESKTOP" ]; then
-            if ! [[ "$QUESTIONS" =~ ^([A-La-l]+|all|self-test|full|storage|storage-before)$ ]]; then
-              echo "::error::Letters from A to L, \"all\", \"self-test\", \"full\", \"storage\" or \"storage-before\""; exit 1
+            if ! [[ "$QUESTIONS" =~ ^([A-Ma-m]+|all|self-test|full|checks|storage|storage-before)$ ]]; then
+              echo "::error::Letters from A to M, \"all\", \"self-test\", \"full\", \"checks\", \"storage\" or \"storage-before\""; exit 1
             fi
             exit 0
           fi
@@ -194,6 +197,7 @@ jobs:
           TARGETS: ${{ inputs.memory && 'comms-hub' || inputs.update && 'comms-hub broken_update' || inputs.stress && 'comms-hub stress' || inputs.security == 'all' && 'disk_lab access_lab hardening_lab comms-hub' || inputs.security == 'hardening' && 'hardening_lab comms-hub'
             || inputs.security != 'no' && format('{0}_lab', inputs.security) || inputs.desktop && 'comms-hub desktop-test tst_ui_window_home'
             || (inputs.questions == 'self-test' || startsWith(inputs.questions, 'storage')) && 'comms-hub' || inputs.questions == 'full' && 'comms-hub disk_lab'
+            || inputs.questions == 'checks' && 'tst_engine_checks'
             || 'webview2_lab' }}
         run: |
           $qt = $env:QT_FOLDER
@@ -293,6 +297,28 @@ jobs:
             if (Select-String -Quiet "^FAIL  what two apps have stored" self-test.txt) { $lost[$way] = $true }
           }
           exit 0
+      # Two at once, each with a service and an Edge of its own: one after the other they would not be done in time.
+      - name: The short checks
+        if: env.WHAT == 'checks'
+        timeout-minutes: 28
+        shell: pwsh
+        run: |
+          packaging/windows/webview2-runtime.ps1
+          $env:COMMSHUB_TEST_CHECKS = 300
+          $many = Start-Process build/tst_engine_checks.exe "-o many.txt,txt losesNoSignIn" -PassThru
+          $env:COMMSHUB_TEST_CHECKS = ""
+          $env:COMMSHUB_TEST_KILLS = 40
+          $all = Start-Process build/tst_engine_checks.exe "-o all.txt,txt" -PassThru
+          $null = $many.Handle, $all.Handle # Without this the exit codes stay empty.
+          $end = (Get-Date).AddMinutes(24) # On Linux the 300 take 12.
+          $failed = 0
+          foreach ($p in $all, $many) {
+            $ended = $p.WaitForExit([int][Math]::Max(0, ($end - (Get-Date)).TotalMilliseconds))
+            if (-not $ended) { "not done in time"; $p.Kill($true) }
+            if (-not $ended -or $p.ExitCode -ne 0) { $failed = 1 }
+          }
+          Get-Content all.txt, many.txt
+          exit $failed
       # In the same folder: only what is another file there is compiled again.
       - name: The stress test as it was
         if: env.WHAT == 'stress' && inputs.stress_before != ''

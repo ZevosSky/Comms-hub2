@@ -25,11 +25,13 @@
  *  L. Session cookies while the pages of a profile change. An app that hung, and had a window open, was closed and opened again
  *     in the same moment, and its new page had lost all of them. Which step drops them: the close of the page, that of its
  *     window, or the making of the new page? Does it take the window, the hanging, or that the page itself opened the window?
+ *  M. The short checks. A mail that sleeps is opened for a moment every few minutes, gets new cookies and closes again, and another
+ *     app's page stays open all the time. Is there ever an old cookie after 300 of these? And how much does Edge itself grow?
  *
  * WHICH OF THEM
  *  webview2_lab.exe [letters] [--quick]. Without letters F to J. A case that another one is compared with runs as well,
  *  whatever its letter. "all" takes 19 minutes, F to J take 7. K takes 4 of its own, when all others are done. L alone takes 5,
- *  and should run alone, or the times between its steps are those of a busy PC.
+ *  and should run alone, or the times between its steps are those of a busy PC. M takes up to 7.
  *
  * THE LOG
  *  "CASE <letter> <words> : <count> of <rounds> | details", once per case, all together at the end (and once before that, in
@@ -45,6 +47,9 @@
  *    L        rounds in which a session cookie was gone at the end that the first page had. Then come, in words, the step after
  *             which it was missed first, and what else was gone. "the lasting one still there": Edge has only ended the session,
  *             and the profile lived on. "gone as well": the profile itself went, and the next page got a new one;
+ *    M        openings in which the page came back without one of the cookies of the time before, or with an older one. The details say
+ *             which. Its "COST" lines give the memory of a browser process with all its children: one page of another app is open in it,
+ *             and that of the mail has just been closed;
  *    any      where the words of a case make a statement ("the profile died", "counts as clicked"), rounds in which it was true.
  *  "TIME" lines count from the close and give median, smallest and largest; "seen in" says how often it happened at all.
  *  "COST" lines give memory and processes, "LOSS" lines describe the first few losses of each case as they happen.
@@ -91,6 +96,11 @@
  *  - L: "nobody looks before the end" is the same without the questions in between, should these make a difference.
  *  - L: "our cookie" is the session cookie by which the app notices that Edge has dropped the others. If it is ever there while
  *    they are gone, or gone while they are there, the app's repair does not work, and "L SAYS" tells so.
+ *  - M: "nothing written back" must lose the session cookies every time and the lasting one never, or the lab can't see a loss. An old
+ *    cookie in "as the app does it" is a lost sign-in, and one is too many. It opens once in about a second what the app opens once in
+ *    five minutes, and the page is a small one. So its memory is what Edge keeps of a profile that came and went, and not what
+ *    a real mail leaves behind in it. "M SAYS" holds the growth against 60 MB, which is what an open mail costs: a check that has cost more
+ *    than that within a day saves nothing. Look at the COST lines as well. What grows in the first openings and then no more is no leak.
  *  - A newest cookie "with an earlier value" means that the file was read before the last write; the old cookie missing as
  *    well means that the file could not be opened at all.
  *
@@ -232,23 +242,25 @@ struct Plan
     int heldRounds = 3;
     int stopRounds = 3;
     int changeRounds = 1000;
+    int openings = 300;
     qint64 sharedEnd = 420000;    ///< No lane that shares a browser process starts a round after this.
     qint64 boxEnd = 560000;
     qint64 aloneEnd = 770000;
     qint64 changeEnd = 270000;    ///< L begins no round after this.
+    qint64 openEnd = 400000;      ///< M opens nothing after this.
     qint64 limit = 860000;        ///< Everything but K ends here, whatever hangs.
     qint64 stopTime = 210000;     ///< Counted from the start of K. No child begins after this.
 };
 
 constexpr Plan FullPlan {};
-/** For F to L alone. Old and new cookies have always been lost together, so there is no need to let them grow old. */
+/** For F to M alone. Old and new cookies have always been lost together, so there is no need to let them grow old. */
 constexpr Plan ShortPlan { .settle = 300, .oldAge = 2000, .sharedRotations = 100, .aloneRotations = 100, .watches = 0, .sharedEnd = 280000,
                            .boxEnd = 280000, .aloneEnd = 375000, .limit = 450000 };
 /** For trying out the program itself: one turn of everything. */
 constexpr Plan QuickPlan { .settle = 300, .longSettle = 1000, .oldAge = 1500, .sharedRotations = 1, .pairRotations = 2, .longRotations = 1,
                            .switchRotations = 1, .aloneRotations = 1, .watches = 1, .boxRounds = 1, .touchRounds = 1, .jarRounds = 1,
-                           .heldRounds = 1, .stopRounds = 1, .changeRounds = 1, .sharedEnd = 90000, .boxEnd = 90000, .aloneEnd = 150000,
-                           .changeEnd = 90000, .limit = 180000 };
+                           .heldRounds = 1, .stopRounds = 1, .changeRounds = 1, .openings = 10, .sharedEnd = 90000, .boxEnd = 90000,
+                           .aloneEnd = 150000, .changeEnd = 90000, .openEnd = 90000, .limit = 180000 };
 
 // ------------------------------------------------------------------------------------------------------- pages and server
 
@@ -442,7 +454,7 @@ if (query.get("role") === "frame") {
 </script>
 )html";
 
-/** L: opens a window when it is told to, and hangs when it is told to, but not for ever: its process may outlive it. */
+/** L and M: opens a window when it is told to, and hangs when it is told to, but not for ever: its process may outlive it. */
 constexpr char ChangeHtml[] = R"html(<!doctype html>
 <meta charset="utf-8">
 <title>Lab: change</title>
@@ -2727,7 +2739,7 @@ struct Usage
     int processes = 0;
 };
 
-Usage usageOf(DWORD browser)
+Usage usageOf(const std::vector<DWORD>& processes)
 {
     // PROCESS_MEMORY_COUNTERS_EX2, spelled out as in MemoryStats.cpp, because older SDKs do not have it.
     struct Counters
@@ -2738,7 +2750,7 @@ Usage usageOf(DWORD browser)
     };
     constexpr double Mb = 1000000.0;
     Usage usage;
-    for (const DWORD id : treeOf(browser))
+    for (const DWORD id : processes)
     {
         const Process process(id, PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ);
         Counters counters {};
@@ -2765,11 +2777,11 @@ void measureCost(Lab& lab, const QString& name, const QString& switches, bool an
     if (!keeper || !keeper->load(lab.address(u"/page"_s))) { lab.note(name, u"no page. "_s + browser.problems.join(u", "_s)); return; }
     rest(CalmMs);
     const DWORD process = keeper->browser();
-    const Usage start = usageOf(process);
+    const Usage start = usageOf(treeOf(process));
     const auto report = [&](const QString& state)
     {
         rest(CalmMs);
-        const Usage now = usageOf(process);
+        const Usage now = usageOf(treeOf(process));
         lab.cost(u"COST B %1, %2 profiles %3 : %4 MB private and %5 MB private working set more than before, %6 processes more"_s
                      .arg(name).arg(CostProfiles).arg(state).arg(now.privateMb - start.privateMb, 0, 'f', 1)
                      .arg(now.workingMb - start.workingMb, 0, 'f', 1).arg(now.processes - start.processes));
@@ -4197,6 +4209,238 @@ void Changes::explain(Lab& lab)
                                  : u"OUR COOKIE IS NO GOOD SIGN: not there %1 times, and %2 times it said something else than the others. "
                                    u"The app's repair needs another one."_s.arg(unset).arg(wrong));
 }
+
+// ------------------------------------------------------------------------------ M: a page that is opened for a moment, again and again
+
+/** One thread for all of it, so that the memory of the three browser processes is measured at the same moments. */
+class Openings
+{
+public:
+    /** Before the first, and the rest of them over the whole run. */
+    static constexpr int Samples = 11;
+    static constexpr double TooMuchMb = 60.0;               ///< What an open mail costs.
+
+    Openings(Lab& lab, const QString& switches)
+        : m_lab(lab), m_app(lab, u"opened"_s, switches), m_control(lab, u"opened-control"_s, switches), m_idle(lab, u"opened-idle"_s, switches)
+    {
+    }
+
+    void run()
+    {
+        for (Place* place : { &m_app, &m_control, &m_idle })
+        {
+            place->keeper = place->browser.open(u"app-keeper"_s);
+            if (place->keeper && place->keeper->load(m_lab.address(u"/page"_s))) { continue; }
+            m_lab.note(u"openings"_s, u"no page. "_s + place->browser.problems.join(u", "_s));
+            return;
+        }
+        sample();
+        const int openings = m_lab.plan().openings;
+        const int step = std::max(1, openings / (Samples - 1));
+        for (int number = 1; number <= openings; ++number)
+        {
+            if (m_lab.now() > m_lab.plan().openEnd) { m_lab.note(u"openings"_s, u"out of time in number %1"_s.arg(number)); break; }
+            if (!visit(m_app, AppWords, true)) { break; }
+            // A few are enough to see that it loses them.
+            if (number <= std::max(step, 3) && !visit(m_control, ControlWords, false)) { break; }
+            if (number % step == 0) { sample(); }
+        }
+        sum();
+    }
+
+private:
+    static constexpr auto AppWords = "as the app does it: wait for the file, knock, write the session cookies back"_L1;
+    static constexpr auto ControlWords = "control: nothing written back"_L1;
+    static constexpr auto Lasting = "lasting"_L1;
+    static constexpr std::array SessionNames { "visit"_L1, "__Host-visit"_L1, "__Host-part"_L1, "by-page"_L1 };
+
+    struct Place
+    {
+        Place(Lab& lab, const QString& name, const QString& switches) : browser(lab, name, switches) {}
+
+        Browser browser;
+        std::unique_ptr<Page> keeper;                       ///< The page of another app, in a profile of its own.
+        QString cookieFile;
+        QJsonArray session;                                 ///< As it was read right before the last close.
+        int opened = 0;
+        int stuck = 0;
+        std::vector<Usage> usage;
+    };
+
+    /** False: it makes no sense to go on. */
+    bool visit(Place& place, QLatin1StringView words, bool givesBack)
+    {
+        place.browser.problems.clear();
+        QStringList wrong;
+        const bool isWhole = visitOnce(place, givesBack, &wrong);
+        const QStringList problems = std::exchange(place.browser.problems, {});
+        m_lab.change(m_lab.at(u"M"_s, words), [&](Case& result)
+        {
+            if (isWhole) { ++result.rounds; } else { ++result.stuck; }
+            if (!wrong.isEmpty()) { ++result.count; }
+            for (const QString& one : wrong + problems) { ++result.outcomes[one]; }
+        });
+        if (!wrong.isEmpty() && givesBack)
+        {
+            const QString onTheWay = problems.isEmpty() ? u"nothing"_s : problems.join(u", "_s);
+            m_lab.print(u"LOSS M, opening %1: %2. On the way: %3"_s.arg(place.opened).arg(wrong.join(u", "_s), onTheWay));
+        }
+        if (isWhole) { return true; }
+        m_lab.note(u"openings"_s, u"stuck in number %1: %2"_s.arg(place.opened).arg(problems.join(u", "_s)));
+        // Whatever it has now, the next one is compared with nothing.
+        place.opened = 0;
+        place.session = {};
+        return ++place.stuck < MaxStuck;
+    }
+
+    bool visitOnce(Place& place, bool givesBack, QStringList* wrong)
+    {
+        const auto failed = [&place](const QString& why) { place.browser.problems.append(why); return false; };
+        QElapsedTimer clock;
+        clock.start();
+        const std::unique_ptr<Page> page = knockedPage(place);
+        if (!page) { return false; }
+        if (givesBack)
+        {
+            const QStringList refused = setCookies(*page, std::exchange(place.session, {}), true);
+            if (!refused.isEmpty()) { place.browser.problems.append(u"Edge refused to take back "_s + refused.join(u", "_s)); }
+        }
+        // First only asked, as a mail's page comes with what it has and gets its new cookies later.
+        const auto loaded = page->load(address({}));
+        if (!loaded) { return failed(u"the page did not load"_s); }
+        m_lab.time(u"M"_s, u"from the question about the file to the loaded page"_s, static_cast<int>(clock.elapsed()));
+        if (place.opened > 0) { *wrong = compare(loaded->value("sent"_L1).toString(), valueOfOpening(place.opened)); }
+
+        const QString value = valueOfOpening(++place.opened);
+        if (!page->load(address(value))) { return failed(u"the page did not load again"_s); }
+        const auto all = cookiesOf(*page);
+        if (!all) { return failed(u"DevTools did not list the cookies"_s); }
+        const auto isNew = [&all, &value](QLatin1StringView name)
+        {
+            return std::ranges::any_of(*all, [&](const QJsonValue& cookie) { return cookie["name"_L1] == name && cookie["value"_L1] == value; });
+        };
+        if (!isNew(Lasting) || !std::ranges::all_of(SessionNames, isNew)) { return failed(u"Edge did not take every new cookie"_s); }
+        place.session = sessionOnly(*all);
+        return true;
+    }
+
+    /** See src/engine/common/ProfileKeeper.h. */
+    std::unique_ptr<Page> knockedPage(Place& place)
+    {
+        constexpr std::array PausesMs { 250, 1000, 2000 };
+        for (std::size_t attempt = 0;; ++attempt)
+        {
+            const bool isFree = place.cookieFile.isEmpty() || waitUntilFree(place.cookieFile, HoldLimitMs);
+            if (!isFree) { place.browser.problems.append(u"the cookie file was still open after 5 s"_s); }
+            auto page = place.browser.open(u"app-checked"_s);
+            if (!page) { return nullptr; }
+            if (place.cookieFile.isEmpty())
+            {
+                const auto profile = page->profile();
+                place.cookieFile = readText(profile.get(), &ICoreWebView2Profile::get_ProfilePath) + u"\\Network\\Cookies"_s;
+                if (!setMarker(*page)) { place.browser.problems.append(u"no marker"_s); return nullptr; }
+                return page;
+            }
+            const auto all = cookiesOf(*page);
+            if (!all) { place.browser.problems.append(u"DevTools did not list the cookies"_s); return nullptr; }
+            const auto isMarker = [](const QJsonValue& cookie) { return cookie["domain"_L1].toString() == "marker.invalid"_L1; };
+            const bool isThere = std::ranges::any_of(*all, isMarker);
+            if (isThere || attempt == PausesMs.size()) { return page; }
+            place.browser.problems.append(u"no store in attempt %1"_s.arg(attempt + 1));
+            page.reset();
+            rest(PausesMs.at(attempt));
+        }
+    }
+
+    static QString valueOfOpening(int number) { return u"opening-%1"_s.arg(number); }
+    QString address(const QString& value) const
+    {
+        return u"https://app.lab.test/change"_s + (value.isEmpty() ? QString() : u"?round="_s + value);
+    }
+
+    /** What the server got. */
+    static QStringList compare(const QString& sent, const QString& value)
+    {
+        QStringList wrong;
+        const QStringList cookies = sent.split(u"; "_s);
+        const auto look = [&](QLatin1StringView name)
+        {
+            const auto found = std::ranges::find_if(cookies, [&name](const QString& cookie) { return cookie.section(u'=', 0, 0) == name; });
+            if (found == cookies.end()) { wrong.append(name + u" gone"_s); }
+            else if (found->section(u'=', 1) != value) { wrong.append(name + u" an older one"_s); }
+        };
+        look(Lasting);
+        for (const QLatin1StringView name : SessionNames) { look(name); }
+        return wrong;
+    }
+
+    void sample()
+    {
+        constexpr int CalmMs = 3000;
+        rest(CalmMs);
+        QStringList parts;
+        for (Place* place : { &m_app, &m_idle })
+        {
+            const DWORD browser = place->keeper->browser();
+            const Usage& all = place->usage.emplace_back(usageOf(treeOf(browser)));
+            const Usage alone = usageOf({ browser });
+            parts.append(u"%1 MB private (%2 of it in the browser process itself), %3 MB private working set, %4 processes"_s.arg(all.privateMb, 0, 'f', 1)
+                             .arg(alone.privateMb, 0, 'f', 1).arg(all.workingMb, 0, 'f', 1).arg(all.processes));
+        }
+        m_openedAt.push_back(m_app.opened);
+        m_lab.cost(u"COST M after %1 openings : %2 | one in which nobody opens anything: %3"_s.arg(m_app.opened).arg(parts.first(), parts.last()));
+    }
+
+    /** More than before the first, and without what the one that nobody uses has grown meanwhile. */
+    double growth(double Usage::*figure, std::size_t from) const
+    {
+        const auto grown = [&](const Place& place) { return place.usage.back().*figure - place.usage.at(from).*figure; };
+        return grown(m_app) - grown(m_idle);
+    }
+
+    void sum()
+    {
+        const auto say = [this](const QString& line) { m_lab.cost(u"M SAYS: "_s + line); };
+        const auto read = [this](QLatin1StringView words)
+        {
+            Case known;
+            m_lab.change(m_lab.at(u"M"_s, words), [&known](const Case& one) { known = one; });
+            return known;
+        };
+        const Case app = read(AppWords);
+        const Case control = read(ControlWords);
+        int lastingLost = 0;
+        for (const QString& how : { u" gone"_s, u" an older one"_s }) { lastingLost += control.outcomes.value(Lasting + how); }
+        // The first one has nothing to lose.
+        const bool isSound = control.rounds > 1 && control.count == control.rounds - 1 && lastingLost == 0;
+        say(isSound ? u"the control is as it should be: with nothing written back the session cookies are gone every time, and the lasting one is there."_s
+                    : u"THE CONTROL IS WRONG (%1 of %2, the lasting one %3 times). What is said about cookies proves nothing."_s
+                          .arg(control.count).arg(control.rounds).arg(lastingLost));
+        say(app.count == 0 ? u"no old and no missing cookie in %1 openings."_s.arg(app.rounds)
+                           : u"A SIGN-IN WAS LOST in %1 of %2 openings. The checks may not go out on Windows like this."_s.arg(app.count).arg(app.rounds));
+        if (app.stuck > 0) { say(u"it got stuck %1 times. After that the browser process may be another one."_s.arg(app.stuck)); }
+        const int opened = m_openedAt.back();
+        if (app.stuck > 0 || opened <= 0 || m_openedAt.size() < 3) { say(u"nothing about memory."_s); return; }
+
+        const std::size_t half = m_openedAt.size() / 2;
+        const double privateMb = growth(&Usage::privateMb, 0);
+        const double workingMb = growth(&Usage::workingMb, 0);
+        say(u"in %1 openings Edge has grown by %2 MB private and %3 MB private working set, more than the one that nobody used. Of that %4 and %5 MB "
+            u"since number %6."_s.arg(opened).arg(privateMb, 0, 'f', 1).arg(workingMb, 0, 'f', 1).arg(growth(&Usage::privateMb, half), 0, 'f', 1)
+                .arg(growth(&Usage::workingMb, half), 0, 'f', 1).arg(m_openedAt.at(half)));
+        const int planned = m_lab.plan().openings;
+        if (opened < planned) { say(u"ONLY %1 OF %2 OPENINGS, so this is no answer yet."_s.arg(opened).arg(planned)); }
+        const bool isTooMuch = std::max(privateMb, workingMb) > TooMuchMb;
+        say(isTooMuch ? u"THAT IS MORE THAN %1 MB, what an open mail costs. The checks may not go out on Windows like this."_s.arg(TooMuchMb)
+                      : u"that is less than %1 MB, what an open mail costs."_s.arg(TooMuchMb));
+    }
+
+    Lab& m_lab;
+    Place m_app;
+    Place m_control;
+    Place m_idle;
+    std::vector<int> m_openedAt;                            ///< One for each time that the memory was measured.
+};
 
 // ----------------------------------------------------------------------------------- G: session cookies over a closed profile
 
@@ -5774,12 +6018,13 @@ private:
             work(u"change-%1"_s.arg(number + 1), number * 1500, [this, number] { Changes(m_lab, number).run(); });
         }
         if (m_lab.asks('J')) { work(u"held"_s, 12000, [this] { measureHeld(m_lab); }); }
-        if (!m_lab.asks('G')) { return; }
-        work(u"jar-http"_s, 6000, [this] { Jars(m_lab, u"jar-http"_s, false, {}).run(); });
-        if (m_lab.ports().secure == 0) { m_lab.note(u"jar-https"_s, u"no https server on this PC, so G knows http only"_s); return; }
+        if (m_lab.asks('G')) { work(u"jar-http"_s, 6000, [this] { Jars(m_lab, u"jar-http"_s, false, {}).run(); }); }
+        if (!m_lab.asks('G') && !m_lab.asks('M')) { return; }
+        if (m_lab.ports().secure == 0) { m_lab.note(u"lab"_s, u"no https server on this PC, so G knows http only, and M nothing"_s); return; }
         // These names exist nowhere, and nobody vouches for the server.
         const QString here = u" --ignore-certificate-errors --host-resolver-rules=\"MAP *.test 127.0.0.1:%1\""_s.arg(m_lab.ports().secure);
-        work(u"jar-https"_s, 8000, [this, here] { Jars(m_lab, u"jar-https"_s, true, here).run(); });
+        if (m_lab.asks('G')) { work(u"jar-https"_s, 8000, [this, here] { Jars(m_lab, u"jar-https"_s, true, here).run(); }); }
+        if (m_lab.asks('M')) { work(u"openings"_s, 0, [this, here] { Openings(m_lab, here).run(); }); }
     }
 
     void waitForAll()
@@ -5799,7 +6044,7 @@ private:
             {
                 if (worker.done) { continue; }
                 left.append(u"%1 (thread %2)"_s.arg(worker.name).arg(worker.thread.load()));
-                lanes = lanes || worker.name.startsWith("shared"_L1) || worker.name.startsWith("alone"_L1);
+                lanes = lanes || worker.name.startsWith("shared"_L1) || worker.name.startsWith("alone"_L1) || worker.name == "openings"_L1;
             }
             if (left.isEmpty()) { return; }
             const qint64 now = m_lab.now();
@@ -5864,9 +6109,9 @@ int main(int argc, char** argv)
     QCoreApplication app(argc, argv);
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX); // Nobody is there to close a box about a crash.
     if (app.arguments().value(1) == ChildSwitch) { return answerAsChild(app.arguments().sliced(2)); }
-    constexpr auto Known = "ABCDEFGHIJKL"_L1;
+    constexpr auto Known = "ABCDEFGHIJKLM"_L1;
     constexpr auto Usual = "FGHIJ"_L1;
-    constexpr auto Short = "FGHIJKL"_L1;
+    constexpr auto Short = "FGHIJKLM"_L1;
     QString groups;
     bool quick = false;
     for (const QString& word : app.arguments().sliced(1))
@@ -5878,7 +6123,7 @@ int main(int argc, char** argv)
             if (Known.contains(letter)) { groups += letter; }
             else if (letter.isLetterOrNumber() || letter == u'-')
             {
-                std::printf("Usage: webview2_lab [letters of the questions, A to L, or all] [--quick]\n");
+                std::printf("Usage: webview2_lab [letters of the questions, A to M, or all] [--quick]\n");
                 return 1;
             }
         }

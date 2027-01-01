@@ -35,6 +35,14 @@ void PageGround::setCommitted()
     follow();
 }
 
+void PageGround::setNoDocument()
+{
+    m_committed = m_drawnBefore = false;
+    m_undrawn = true;
+    m_looks = 0;
+    apply();
+}
+
 void PageGround::setLoaded()
 {
     m_looks = std::max(m_looks, MaxLooks - LooksWhenLoaded);
@@ -87,7 +95,7 @@ void PageGround::look()
     {
         if (!self) { return; }
         self->m_asking = false;
-        if (self->m_visible && (drawn > 0 || ++self->m_looks >= MaxLooks))
+        if (self->m_visible && self->m_committed && (drawn > 0 || ++self->m_looks >= MaxLooks))
         {
             self->m_undrawn = false;
             self->m_drawnBefore = true;

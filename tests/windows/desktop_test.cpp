@@ -2492,6 +2492,7 @@ private:
             click(one.x, one.y);
             pause(600);
             const Seam seam = filmChange(where + print("-%d", i), area, true, 900, [&] { return clickAt(*tile); });
+            checkSeam(where + print("-%d", i), seam);
             clean += seam.colours.empty();
             longest = std::max(longest, seam.neither);
             white += seam.white;
@@ -2548,6 +2549,7 @@ private:
                 return clickAt({ (reload->left + reload->right) / 2, (reload->top + reload->bottom) / 2 });
             });
             m_report.decides(where + print(": loaded again. Below the question it was white for %.0f ms", again.white) + again.colours);
+            m_report.check(again.white <= 0, where + ": nothing is white before the question", print("for %.0f ms", again.white) + again.colours);
         }
         if (!asksForPassword(where)) { return; }
         ShowWindow(main, SW_MINIMIZE);
@@ -2561,6 +2563,7 @@ private:
             return at;
         });
         m_report.decides(where + print(": minimised and brought back. Below the question it was white for %.0f ms", back.white) + back.colours);
+        m_report.check(back.white <= 0, where + ": nothing is white below the question", print("for %.0f ms", back.white) + back.colours);
         comes(where + ": the question comes back with the window", [&] { return questionBox().has_value(); });
         refusePassword(where);
     }
@@ -2582,7 +2585,7 @@ private:
         if (!comes(where + ": and is back after it", [&] { return m_program->window(Kind::Bubble).has_value(); })) { return; }
         pause(1000);
         m_report.decides(where + ": a film came while the question for a password was open. After it that is " + (questionBox() ? "back" : "gone"));
-        if (questionBox()) { refusePassword(where); }
+        if (check(questionBox().has_value(), where + ": the question comes back with the dock")) { refusePassword(where); }
     }
 
     /** Page two is open. Whoever clicks and types at the moment when page one comes means page one. */

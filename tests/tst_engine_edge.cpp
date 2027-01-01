@@ -11,6 +11,7 @@
 #include "engine/common/SignInDialog.h"
 #include "engine/webview2/WebView2ProfileEraser.h"
 #include "engine/webview2/WebView2View.h"
+#include "platform/dock/DockStage.h"
 #endif
 
 #include <QDir>
@@ -312,9 +313,9 @@ struct Edge
     }
 
     /** To what the app has asked over DevTools. */
-    void answer(HRESULT result)
+    void answer(HRESULT result, LPCWSTR json = L"{}")
     {
-        for (const auto& waits : std::exchange(unanswered, {})) { event([&] { waits->Invoke(result, L"{}"); }); }
+        for (const auto& waits : std::exchange(unanswered, {})) { event([&] { waits->Invoke(result, json); }); }
     }
 
     void event(const std::function<void()>& tell)
@@ -463,6 +464,7 @@ struct Store final : ProfileStore
 
 constexpr auto New = COREWEBVIEW2_NAVIGATION_KIND_NEW_DOCUMENT;
 constexpr auto Again = COREWEBVIEW2_NAVIGATION_KIND_RELOAD;
+constexpr auto Yes = L"{\"result\":{\"type\":\"number\",\"value\":1}}"; ///< What a page answers that has drawn.
 
 } // namespace
 
@@ -495,12 +497,14 @@ private slots:
     void aTypedPasswordIsSent();
     void aPasswordIsNotAskedForAnybody();
     void saysWhenThePageHasDrawn();
+    void anEmptyPageOfEdgesNeverGetsWhite();
     void theQuestionComesWhateverEdgeSaysFirst_data();
     void theQuestionComesWhateverEdgeSaysFirst();
     void anErrorWithoutAPageIsTold();
     void wrongPasswordsEndWithThePageOfTheServer();
     void aReloadKeepsTheQuestion();
     void theQuestionGoesWithItsPage();
+    void theQuestionComesBackWithTheDock();
     void aBoxThatIsDestroyedIsANo();
     void aPageIsMutedBeforeItGoesAnywhere();
     void aCheckTakesNoHeldCookiesForASignOut();
@@ -1096,28 +1100,39 @@ void TestEdge::saysWhenThePageHasDrawn()
     QTRY_COMPARE(edge.page.calls(&ICoreWebView2::Navigate), 1);
 
     const auto asked = [&] { return edge.sent.filter(u"requestAnimationFrame(next)"_s).size(); };
-    const auto answer = [&](LPCWSTR json)
-    {
-        for (const auto& waits : std::exchange(edge.unanswered, {})) { waits->Invoke(S_OK, json); }
-    };
-    constexpr auto Drawn = L"{\"result\":{\"type\":\"number\",\"value\":1}}";
     QCOMPARE(asked(), 0);
     page->show();
     QCOMPARE(asked(), 1);
     QVERIFY(edge.sent.filter(u"requestAnimationFrame(next)"_s).constFirst().contains(u"\"awaitPromise\":true"_s));
     QCOMPARE(drawn, 0);
-    answer(Drawn);
+    edge.answer(S_OK, Yes);
     QCOMPARE(drawn, 1);
 
     page->hide();
     page->show();
     page->hide();
-    answer(Drawn);                                          // Nothing of it is on the screen.
+    edge.answer(S_OK, Yes);                                 // Nothing of it is on the screen.
     QCOMPARE(drawn, 1);
     page->show();
-    answer(L"{}");                                          // Its document has gone in the meantime.
+    edge.answer(S_OK);                                      // Its document has gone in the meantime.
     QCOMPARE(drawn, 1);
     QCOMPARE(asked(), 3);
+
+    // A page that was busy at first: its picture may come after its third frame.
+    page->hide();
+    page->show();
+    QTest::qWait(150);
+    edge.answer(S_OK, Yes);
+    QCOMPARE(drawn, 1);
+    QTRY_COMPARE(drawn, 2);
+    page->hide();
+    page->show();
+    QTest::qWait(150);
+    edge.answer(S_OK, Yes);
+    page->hide();
+    page->show();                                           // For this time it has not answered yet.
+    QTest::qWait(200);
+    QCOMPARE(drawn, 2);
 
     levels.clear();
     page->setEnabled(false);                                // Another page comes, and this one is seen for a moment longer.
@@ -1130,6 +1145,72 @@ void TestEdge::saysWhenThePageHasDrawn()
     QCOMPARE(levels.constLast(), COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL);
     view.reset();
     runtime.reset();
+#endif
+}
+
+/** It is no document: nothing will ever draw in it, and white would lie beside the question for a password. */
+void TestEdge::anEmptyPageOfEdgesNeverGetsWhite()
+{
+#ifdef Q_OS_WIN
+    const QColor shell = QGuiApplication::palette().color(QPalette::Window);
+    QVERIFY(shell != QColor(Qt::white));
+    Edge edge;
+    QColor ground;
+    edge.controller.on(&ICoreWebView2Controller2::put_DefaultBackgroundColor, [&](COREWEBVIEW2_COLOR c)
+    {
+        ground = QColor(c.R, c.G, c.B);
+        return S_OK;
+    });
+    Opened page(edge);
+    QVERIFY2(page.isThere(), qPrintable(page.failures.join(u'\n')));
+    const auto turnsWhite = [&](int within) { return QTest::qWaitFor([&] { edge.answer(S_OK, Yes); return ground == QColor(Qt::white); }, within); };
+
+    QVERIFY(edge.mayGo(New, false));
+    edge.documentComes(false);
+    edge.navigationEnds(401);                               // A site's own page to sign in on may come with this number too.
+    QCOMPARE(ground, shell);
+    QVERIFY(turnsWhite(3000));
+
+    // Loaded again, and now the server wants a password.
+    QVERIFY(edge.mayGo(Again, false));
+    QCOMPARE(ground, QColor(Qt::white));                    // Its words may be dark, and Edge has not asked for anything yet.
+    edge.documentComes(true);
+    QCOMPARE(ground, shell);
+    edge.navigationEnds(401);
+    page.serverAsks();
+    QTRY_VERIFY(page.box());
+    page.window.showMinimized();
+    QTest::qWait(50);
+    page.window.showNormal();
+    QVERIFY(!turnsWhite(400));
+
+    // After a no the server's own words come, and white belongs below them as soon as they are there.
+    page.box()->reject();
+    QVERIFY(edge.mayGo(Again, false));
+    edge.documentComes(false);
+    edge.navigationEnds(401);
+    QCOMPARE(ground, shell);
+    edge.sent.clear();
+    QVERIFY(turnsWhite(3000));
+    QVERIFY(edge.sent.join(u'\n').contains(u"(!performance.getEntriesByType('paint').length)"_s)); // What the last document drew does not count.
+
+    // Loaded again it asks again. The ground is there before Edge's page, and white once more when the loading is stopped.
+    QVERIFY(edge.mayGo(Again, false));
+    QCOMPARE(ground, shell);
+    edge.navigationEnds(0);
+    QVERIFY(turnsWhite(3000));
+
+    // The answer of a document that has just gone.
+    QVERIFY(edge.mayGo(Again, false));
+    edge.documentComes(true);
+    QVERIFY(edge.mayGo(Again, false));
+    edge.documentComes(false);
+    edge.sent.clear();
+    QTRY_VERIFY(edge.sent.join(u'\n').contains(u"commsHubDrawn"_s));
+    QVERIFY(edge.mayGo(Again, false));
+    edge.documentComes(true);
+    edge.answer(S_OK, Yes);
+    QCOMPARE(ground, shell);
 #endif
 }
 
@@ -1362,6 +1443,54 @@ void TestEdge::theQuestionGoesWithItsPage()
     edge.navigationEnds(200);
     QVERIFY(!page.isLoading);
     QVERIFY(page.failures.isEmpty());
+#endif
+}
+
+/**
+ * The stage hides the dock while a film fills the screen, and says so on its windows. Whoever opens the whole window instead takes the page there,
+ * and Windows ends the box with the dock.
+ */
+void TestEdge::theQuestionComesBackWithTheDock()
+{
+#ifdef Q_OS_WIN
+    Edge edge;
+    Opened page(edge);
+    QVERIFY2(page.isThere(), qPrintable(page.failures.join(u'\n')));
+    QVERIFY(edge.mayGo(New, false));
+    edge.documentComes(true);
+    edge.navigationEnds(401);
+    const Asking& server = page.serverAsks();
+    QTRY_VERIFY(page.box());
+    page.window.setProperty(DockStage::MakesWay, true);
+    page.window.hide();
+    QTest::qWait(50);
+    page.window.setProperty(DockStage::MakesWay, false);
+    page.window.show();
+    QTest::qWait(50);
+    QVERIFY(page.box() && page.box()->isVisible());
+    QVERIFY(!server.isCancelled);
+
+    // The dock is folded before the film is over.
+    page.window.setProperty(DockStage::MakesWay, true);
+    page.window.hide();
+    QTest::qWait(50);
+    QVERIFY(page.box());
+    page.window.setProperty(DockStage::MakesWay, false);
+    QTRY_VERIFY(!page.box());
+    QVERIFY(server.isRefused());
+
+    page.window.show();
+    const Asking& second = page.serverAsks();
+    QTRY_VERIFY(page.box());
+    page.window.setProperty(DockStage::MakesWay, true);
+    page.window.hide();
+    QWidget whole;
+    page.view.widget()->setParent(&whole);
+    whole.show();
+    page.view.widget()->show();
+    QTRY_VERIFY(!page.box());
+    QVERIFY(second.isRefused());
+    page.view.widget()->setParent(nullptr);
 #endif
 }
 

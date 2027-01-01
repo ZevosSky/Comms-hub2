@@ -54,6 +54,8 @@ public:
 
     /** Flags and attributes of a dock window, before it is shown for the first time. */
     static void dress(QWidget& window, bool takesKeys);
+    /** A property of its windows. True: hidden only because the dock makes way for a film, and back after it. */
+    static constexpr char MakesWay[] = "makesWay";
 
     /** The screen the user has chosen, as in Settings::dockScreen. */
     void setHome(const ScreenId& home);

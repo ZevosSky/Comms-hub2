@@ -241,6 +241,7 @@ private:
     QPointer<SignInDialog> m_passwordBox;
     QString m_passwordHost;           ///< Who asks in it,
     std::vector<PasswordRequest> m_passwordRequests; ///< and what waits for the answer.
+    bool m_asksAgain = false;         ///< The page is what its server shows after a no. Loaded again, it asks again.
     RateLimiter m_passwords { 3, 60000 };
 
     DownloadList m_downloads;

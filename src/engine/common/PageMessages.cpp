@@ -37,6 +37,7 @@ protected:
         case QEvent::EnabledChange:
         case QEvent::ParentChange:
         case QEvent::WindowStateChange:
+        case QEvent::DynamicPropertyChange:                 // DockStage::MakesWay: folded behind a film, the dock does not come back.
             // Later: a page also changes its place without going, and comes back within the same turn.
             QMetaObject::invokeMethod(this, [this] { if (!m_box.isHidden()) { m_look(); } }, Qt::QueuedConnection);
             break;

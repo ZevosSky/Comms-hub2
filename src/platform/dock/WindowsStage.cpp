@@ -38,8 +38,9 @@ protected:
         // First out, then in: so the keyboard goes back to the program that had it before.
         for (QWidget* const window : QList<QWidget*>(m_ours))
         {
-            const bool stays = !away && std::ranges::any_of(wanted, [window](const Piece& piece) { return piece.window == window; });
-            if (!stays && window->isVisible()) { window->hide(); }
+            const bool isWanted = std::ranges::any_of(wanted, [window](const Piece& piece) { return piece.window == window; });
+            window->setProperty(MakesWay, away && isWanted); // First: whoever hears that it is hidden looks at this.
+            if ((away || !isWanted) && window->isVisible()) { window->hide(); }
         }
         if (away) { showDialogs(false); return; }
         bool isLater = false;

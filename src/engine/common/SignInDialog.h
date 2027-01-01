@@ -1,7 +1,7 @@
 /**
  * @file SignInDialog.h
- * @brief Asks for the user name and password a server or proxy wants (HTTP authentication). It goes with its page, or when another
- *        app comes to the front, and that is a no.
+ * @brief Asks for the user name and password a server or proxy wants (HTTP authentication). It goes with its page, when that moves to
+ *        another window or when another app comes to the front, and that is a no.
  */
 #pragma once
 

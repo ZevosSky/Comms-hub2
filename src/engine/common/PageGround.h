@@ -31,12 +31,14 @@ public:
     PageGround(Page page, QObject* parent);
     void apply();                                           ///< Once more, for an engine that had no page yet.
     void setCommitted();                                    ///< There is a document now.
+    void setNoDocument();                                   ///< Only an empty page of the engine's own, as while a server asks for a password.
     void setLoaded();                                       ///< All of it. A page that still draws nothing may be meant to be empty.
     void setEmpty();                                        ///< Nothing gets loaded: who opened the window writes the page, maybe right now.
     void setVisible(bool visible);                          ///< Only a page on screen draws.
     /**
      * Its window went away with the page in it: when it comes back, the engine has to draw the page anew. Comes before
-     * setVisible(false), because only what was on screen can go. Qt also reports pages as hidden that never were.
+     * setVisible(false), because only what was on screen can go. Qt also reports pages as hidden that never were. Also right for a page that
+     * will give way to an empty one: if it stays after all, setVisible(true) brings its white back.
      */
     void setWindowGone();
     void setKept();                                         ///< It is back, and the picture it had is on it.

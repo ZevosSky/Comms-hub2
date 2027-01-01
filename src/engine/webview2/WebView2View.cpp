@@ -75,6 +75,9 @@ constexpr std::size_t MaxOpenDecisions = 32;
 constexpr int MediaRequestsMs = 60;
 /** So long Edge may take to ask for a password after its empty page has come. Both together took up to 1.5 s on a busy PC. */
 constexpr int QuestionMs = 3000;
+/** A quiet page has had three frames by then. One that took longer gets this much on top for its picture, see awaitPicture(). */
+constexpr int QuickFramesMs = 100;
+constexpr int PictureMs = 50;
 /** Edge restores a site's own zoom right after a new document starts; later changes come from Ctrl and the wheel. */
 constexpr qint64 ZoomSettleMs = 250;
 constexpr double ZoomTolerance = 0.001;
@@ -675,14 +678,24 @@ void View::updateVisibility()
     if (visible && host->hasFocus()) { enterPage(Qt::OtherFocusReason); }
 }
 
-/** Edge tells nobody when it has drawn. By the time it asks the page for a third frame, the first one should be on the screen. */
+/**
+ * Edge tells nobody when it has drawn. By the time it asks the page for a third frame, the first one should be on the screen. That only says that
+ * time has passed: frames that change nothing do not wait for the picture of the first one, which other processes finish. After a busy start that
+ * has taken up to 60 ms more. Not all of them are waited for: every change to a busy page pays for it, and what is left is less than one picture
+ * on the screen.
+ */
 void View::awaitPicture()
 {
+    QElapsedTimer asked;
+    asked.start();
     const QString script = u"new Promise(done => { let left = 3; "
                            "const next = () => { if (left-- > 0) { requestAnimationFrame(next); } else { done(1); } }; next(); })"_s;
-    m_frames.run(script, [this, now = ++m_timesShown](const QJsonValue& drawn)
+    m_frames.run(script, [this, asked, now = ++m_timesShown](const QJsonValue& drawn)
     {
-        if (drawn.toInt() == 1 && now == m_timesShown && m_visible && m_host) { emit m_host->drawn(); }
+        if (drawn.toInt() != 1) { return; }
+        const auto tell = [this, now] { if (now == m_timesShown && m_visible && m_host) { emit m_host->drawn(); } };
+        if (asked.elapsed() > QuickFramesMs) { QTimer::singleShot(PictureMs, this, tell); }
+        else { tell(); }
     });
 }
 
@@ -943,6 +956,7 @@ void View::onNavigationStarting(ICoreWebView2NavigationStartingEventArgs* borrow
     m_isLeaving = true;
     m_refusal->setLoading();
     m_untold.reset();
+    if (m_asksAgain) { m_ground->setWindowGone(); }         // When Edge tells of its empty page, that may be on the screen already, in white.
     setLoading(true);
 }
 
@@ -1004,7 +1018,11 @@ void View::onContentLoading(ICoreWebView2ContentLoadingEventArgs* args)
     m_messages.withdraw();      // Of the old document: Edge says so before the new one runs its first script.
     m_messages.documentChanged();
     m_isErrorPage = readFlag(args, &ICoreWebView2ContentLoadingEventArgs::get_IsErrorPage);
-    if (m_isErrorPage) { return; }
+    if (m_isErrorPage)
+    {
+        m_ground->setNoDocument();
+        return;
+    }
     withdrawPasswordBox();      // Somebody has gone to another page instead. The one that asks is an error page for Edge, see below.
     m_failedUrl.clear();
     m_refusal->forget();
@@ -1028,13 +1046,14 @@ void View::onNavigationCompleted(ICoreWebView2NavigationCompletedEventArgs* args
     }
     else
     {
+        const int status = m_becameDownload ? 0 : httpStatusOf(args);
         m_ground->setLoaded();
-        m_refusal->setLoaded(m_becameDownload ? 0 : httpStatusOf(args));
+        m_refusal->setLoaded(status);
+        m_asksAgain = status == 401 && url::originOf(m_navigationUrl) == m_passwordHost;
     }
     if (failure && failure->mayBeQuestion)
     {
         m_untold = failure;
-        m_ground->setWindowGone();                          // That page is empty, so its white would only be a flash.
         waitForQuestion();
     }
     else { endLoading(failure); }
@@ -1130,6 +1149,7 @@ void View::setLoading(bool loading)
 {
     if (m_loading == loading) { return; }
     m_loading = loading;
+    if (!loading) { m_ground->setVisible(m_visible); }      // The old page may have stayed, and needs its white again.
     emit loadingChanged(loading);
 }
 

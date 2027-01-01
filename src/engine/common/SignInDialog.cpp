@@ -5,6 +5,7 @@
 #include "engine/common/SignInDialog.h"
 
 #include "engine/common/PageMessages.h"
+#include "platform/dock/DockStage.h"
 
 #include <QAuthenticator>
 #include <QBoxLayout>
@@ -68,8 +69,14 @@ SignInDialog::SignInDialog(const Question& question, QWidget& page)
 
     // The page waits for the answer, so a question nobody is there to answer must not stay for ever.
     QTimer::singleShot(2min, this, &QDialog::reject);
-    // Nor lie in front of another app. Who only minimises the window, to look the password up, finds it as it was.
-    watchSight(page, *this, [this, &page] { if (!isInFront(page, nullptr) && !page.window()->isMinimized()) { reject(); } });
+    // Nor lie in front of another app. Who only minimises the window, to look the password up, finds it as it was. So it is after a film that the
+    // dock has made way for. But the box belongs to the window it was asked in: nobody sees it once the page is in another one.
+    watchSight(page, *this, [this, &page, home = page.window()]
+    {
+        const QWidget* const window = page.window();
+        const bool comesBack = window->isMinimized() || window->property(DockStage::MakesWay).toBool();
+        if (window != home || (!isInFront(page, nullptr) && !comesBack)) { reject(); }
+    });
 }
 
 void SignInDialog::ask(const Question& question, QAuthenticator& answer, QWidget& page)

@@ -1,7 +1,7 @@
 # Checking Comms Hub on a real Windows PC
 
 This is for the agent on the owner's own Windows PC. The PC is in use, with real accounts on it. Read all of this first, then work from top to
-bottom.
+bottom. The owner has a shorter list, [TRY-ON-WINDOWS.md](TRY-ON-WINDOWS.md). Ask what of it is done: that need not be done twice.
 
 Comms Hub shows Gmail, Google Calendar and Tasks, Discord, Messenger, Slack, Teams and other web apps in one window. It is a C++20 program with
 Qt 6 and Microsoft's WebView2 (Edge). It replaces an Electron app of the same name, version 1.4.0, which may be installed here as well.
@@ -10,9 +10,11 @@ GitHub's machines run the unit tests, the self-test, the desktop test and a stre
 doing here as well. Your job is what those machines cannot show: a real graphics card, real monitors, a virus scanner, a PC on which much else
 runs, standby, real memory use, and, with the owner at the keyboard, real accounts.
 
-**Where this stands:** the first look with an empty folder was done on 2026-12-29, on a PC with one screen. Part 1 is what it left open, and takes
-half an hour. **Part 2 is new: the real accounts, a second monitor, the memory.** The installer, the update and "Start at login" come later, with
-a practice release.
+**Where this stands:** the first look with an empty folder was done on 2026-12-29, on a PC with one screen and with run 52582512500. It found five
+faults ([issue 1](https://github.com/ZevosSky/Comms-hub2/issues/1)). All five have been worked on since, and on GitHub's machines they are gone. **Whether
+they are gone on a real PC is what part 1 is for now,** above all the self-test with `--encrypt`, which failed there two times out of two. It takes
+about 45 minutes. **Part 2 has never been done: the real accounts, a second monitor, the memory.** The update comes later, with a practice release.
+Installing and "Start at login" are on the owner's list.
 
 ## Rules
 
@@ -55,8 +57,7 @@ gh run download <run id> -R ZevosSky/Comms-hub2 -n comms-hub-native-windows -D "
 Expand-Archive "$folder\package-<run id>\Comms-Hub-Native-windows-x64.zip" "$folder\zip-<run id>"
 ```
 
-The first look had run 52582512500. If this is the same one, leave out 1.2 and the first two rows of 1.3: nothing is new there. The other rows
-were not done then, so they are worth it with any build.
+Take run 53065019120 or a newer one. An older build does not have all the repairs.
 
 These are the only commands of `gh` that you need. If it is not there or not signed in, the owner downloads the artifact with the browser. Leave
 `Comms-Hub-Native-Setup.exe` where it is. Note the run id, the commit and the SHA-256 of the .zip (`Get-FileHash`), Windows' version, whether the
@@ -76,7 +77,8 @@ foreach ($run in '--self-test', '--self-test --encrypt') {
 }
 ```
 
-Right: exit code 0 and a last line "Every check passed". Keep the file of one that failed, and run that one once more.
+Right: exit code 0 and a last line "Every check passed". Keep the file of one that failed, and run that one once more. If `--encrypt` fails again, note
+how many processes and handles there were: the cause was that Windows needs long to say who has a file open when very many are.
 
 ### 1.3 What was wrong or open the first time
 
@@ -90,12 +92,13 @@ Start-Process "$folder\zip-<run id>\comms-hub.exe" "--profile-dir `"$folder\empt
 | | What to do | Right is |
 | --- | --- | --- |
 | 1 | Settings: press switches and choices, once by accessibility and once by a click | Both do the same, and it is still so after a new start. Of a choice only one is marked |
-| 2 | Open five apps, turn "Encrypt sign-ins" on, quit from the tray | How long is `comms-hub.exe` still there? After that, `empty-<run id>\vault` has a `.sealed` file for each app that was opened, one for all of Google's. Then turn it off again |
+| 2 | Open five apps, turn "Encrypt sign-ins" on, quit from the tray | How long is `comms-hub.exe` still there, and how much processor time did it need? It may be up to three minutes, but seconds are expected. After that, `empty-<run id>\vault` has a `.sealed` file for each app that was opened, one for all of Google's. Then turn it off again |
 | 3 | **By hand:** Win+arrow left and right, and pull each edge slowly | The window fills half of the screen, and the page follows without a gap |
-| 4 | **By hand:** the tray icon: open, close the window with "Keep running when closed" on, open, quit | Ten seconds after "Quit", with the encryption off, `comms-hub.exe` and its Edge are gone. Go by the process ids |
-| 5 | "Find in page" (Ctrl+F) with a word that is on the sign-in page | It is marked, and the bar counts it |
-| 6 | Start it three times and watch, with the system's title bar as well | No black or white flash. The title bar is as dark or light as the program |
-| 7 | The virus scanner's own history (Defender: Windows Security, Protection history) | Nothing about these files, and all that the .zip holds is still in its folder |
+| 4 | **By hand:** "Dock mode" while an app is still opening, and back to the full window | The page fills its place both times |
+| 5 | **By hand:** the tray icon: open, close the window with "Keep running when closed" on, open, quit | Ten seconds after "Quit", with the encryption off, `comms-hub.exe` and its Edge are gone. Go by the process ids |
+| 6 | "Find in page" (Ctrl+F) with a word that is on the sign-in page | It is marked, and the bar counts it |
+| 7 | Start it three times and watch, with the system's title bar as well | No black or white flash. The title bar is as dark or light as the program |
+| 8 | The virus scanner's own history (Defender: Windows Security, Protection history) | Nothing about these files, and all that the .zip holds is still in its folder |
 
 ## Part 2: with the owner, with real accounts
 

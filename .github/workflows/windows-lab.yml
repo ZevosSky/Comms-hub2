@@ -304,6 +304,7 @@ jobs:
         shell: pwsh
         run: |
           packaging/windows/webview2-runtime.ps1
+          Copy-Item "$env:RUNNER_TEMP/webview2/build/native/x64/WebView2Loader.dll" build # Only the program and the questions bring it along.
           $env:COMMSHUB_TEST_CHECKS = 300
           $many = Start-Process build/tst_engine_checks.exe "-o many.txt,txt losesNoSignIn" -PassThru
           $env:COMMSHUB_TEST_CHECKS = ""

@@ -551,7 +551,10 @@ void View::creationFailed(const StoreResult& trouble)
     case Outcome::Damaged: creationFailed({}, LoadFailure::Damaged); break;
     case Outcome::NoKey: creationFailed({}, LoadFailure::NoKey); break;
     // Tried again soon, because most of it passes by itself: a virus scanner, a backup.
-    default: creationFailed(u"What it has stored cannot be opened (%1). Comms Hub keeps trying."_s.arg(trouble.why), LoadFailure::InUse); break;
+    default:
+        creationFailed(u"What it has stored cannot be opened (%1). Comms Hub keeps trying. If that does not help, quit Comms Hub and start it "
+                       "again."_s.arg(trouble.why), LoadFailure::InUse);
+        break;
     }
 }
 

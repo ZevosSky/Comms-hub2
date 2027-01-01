@@ -127,6 +127,9 @@ struct Edge
     int looksAtOurs = 0;
     QJsonArray elsewhere;                                   ///< In the default profile, which is nobody's here.
     int marksSet = 0;
+    qint64 lastUntil = 0;                                   ///< The browser of the last start is there.
+    int looksAtLast = 0;
+    QList<qint64> askedAt;                                  ///< For a page.
 
     ProfileKeeper::World world(const QString& marks)
     {
@@ -134,7 +137,8 @@ struct Edge
                  .after = [this](int ms, std::function<void()> then) { later.emplace(now + ms, std::move(then)); },
                  .look = [this](const QString& profile) { return look(profile); },
                  .cipher = { scramble, scramble },
-                 .marksFile = marks };
+                 .marksFile = marks,
+                 .isLastGone = [this] { ++looksAtLast; return now >= lastUntil; } };
     }
 
     static bool scramble(void* memory, std::size_t bytes)
@@ -165,6 +169,7 @@ struct Edge
         Store& store = stores[profile];
         const int number = ++made;
         log.append(u"create %1"_s.arg(number));
+        askedAt.append(now);
         if (neverCreates) { return; }
         ++store.onTheirWay;
         later.emplace(now + createMs, [this, profile, created, number]
@@ -356,7 +361,9 @@ struct Fixture
                                  .create = [this, name](const ProfileKeeper::Created& created) { edge.create(name, created); },
                                  .opened = [this, number](long result, KeptPage* page)
                                  {
-                                     edge.log.append(result == ProfileKeeper::InUse ? u"in use"_s : result < 0 ? u"failed"_s : u"opened %1"_s.arg(static_cast<FakePage*>(page)->number));
+                                     edge.log.append(result == ProfileKeeper::InUse ? u"in use"_s
+                                                     : result == ProfileKeeper::LastThere ? u"last there"_s
+                                                     : result < 0 ? u"failed"_s : u"opened %1"_s.arg(static_cast<FakePage*>(page)->number));
                                      if (page) { pages[*number] = static_cast<FakePage*>(page); }
                                  } });
         return *number;
@@ -453,6 +460,9 @@ private slots:
     void aFailureIsOnlyForWhoeverAskedForThePage();
     void anotherBrowserProcessWaitsForThePagesOfTheOld();
     void knowsWhetherABrowserIsRunning();
+    void theFirstPageWaitsForTheLastBrowser_data();
+    void theFirstPageWaitsForTheLastBrowser();
+    void noPageComesWhileTheLastBrowserStays();
 
     void aProfileFromBeforeIsMarkedWithoutARetry();
     void aStoreThatWasNotOpenedIsOpenedAgain();
@@ -777,6 +787,79 @@ void TestSignIn::knowsWhetherABrowserIsRunning()
     life.asked();
     life.failed();
     QVERIFY(!life.isRunning());
+}
+
+void TestSignIn::theFirstPageWaitsForTheLastBrowser_data()
+{
+    QTest::addColumn<bool>("isEncrypted");
+    QTest::addColumn<int>("fileMs");
+    QTest::addColumn<int>("lastMs");
+    QTest::addColumn<int>("expected");
+    QTest::newRow("it has gone") << true << 0 << 0 << 0;
+    QTest::newRow("it still has the file") << true << 400 << 700 << 700;
+    QTest::newRow("it has given the file back") << true << 0 << 700 << 700;
+    QTest::newRow("somebody else has the file") << true << 700 << 0 << 700;
+    QTest::newRow("nothing is encrypted") << false << 0 << 700 << 0;
+}
+
+/** A browser that comes while the last one ends makes an encrypted profile anew, if that was used last. */
+void TestSignIn::theFirstPageWaitsForTheLastBrowser()
+{
+    QFETCH(const bool, isEncrypted);
+    QFETCH(const int, fileMs);
+    QFETCH(const int, lastMs);
+    QFETCH(const int, expected);
+    Fixture test;
+    SimpleStore store(test.edge);
+    if (isEncrypted) { test.keeper->keepWith(store); }
+    test.edge.stores[Fixture::Name].heldUntil = fileMs;
+    test.edge.lastUntil = lastMs;
+    const quint64 first = test.open();
+    test.edge.run(5'000);
+    QCOMPARE(test.edge.askedAt.size(), 1);
+    QCOMPARE_GE(test.edge.askedAt.constLast(), expected);
+    QCOMPARE_LE(test.edge.askedAt.constLast(), expected + 40);
+    QVERIFY(test.isSignedIn());
+
+    // Now it is our own that is there, and nobody looks. Nor for the second of two that are asked for at once.
+    test.edge.lastUntil = test.edge.now + 600'000;
+    test.edge.looksAtLast = 0;
+    const qint64 before = test.edge.now;
+    const quint64 second = test.open(u"chat"_s);
+    const quint64 third = test.open(u"calendar"_s);
+    test.edge.run(1'000);
+    QCOMPARE(test.edge.askedAt.size(), 3);
+    QCOMPARE_LE(test.edge.askedAt.constLast() - before, 40);
+    QCOMPARE(test.edge.looksAtLast, 0);
+
+    // It ends with its last page, and is a last browser like any other.
+    for (const quint64 id : { first, second, third }) { test.keeper->close(id, End::Closed); }
+    test.edge.run(1'000);
+    test.edge.lastUntil = test.edge.now + 3'000;
+    test.open(u"chat"_s);
+    test.edge.run(5'000);
+    QCOMPARE(test.edge.askedAt.size(), 4);
+    QCOMPARE(test.edge.askedAt.constLast() >= test.edge.lastUntil, isEncrypted);
+    test.keeper.reset();                                    // Before the store.
+}
+
+void TestSignIn::noPageComesWhileTheLastBrowserStays()
+{
+    Fixture test;
+    SimpleStore store(test.edge);
+    test.keeper->keepWith(store);
+    test.edge.lastUntil = 60'000;
+    test.open();
+    test.open();
+    test.edge.run(ProfileKeeper::GateMs + 100);
+    QCOMPARE(test.edge.log, (QStringList { u"last there"_s, u"last there"_s }));
+    test.edge.run(60'000);
+    QCOMPARE(test.edge.made, 0);
+    test.open();
+    test.edge.run(1'000);
+    QCOMPARE(test.edge.log.last(), u"opened 1"_s);
+    QVERIFY(test.isSignedIn());
+    test.keeper.reset();                                    // Before the store.
 }
 
 void TestSignIn::anotherBrowserProcessWaitsForThePagesOfTheOld()

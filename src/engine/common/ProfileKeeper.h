@@ -33,6 +33,10 @@
  * THE BROWSER ENDS by itself, and every page with it. Nobody can ask it any more, so a copy of the session cookies is taken
  * now and then while a page is open.
  *
+ * THE LAST BROWSER takes no page any more in its last moments, and is still there. That is so after an end by force as well. Whoever asks for a
+ * page then gets a new one, and that opens by itself what the last one had open (LastOpened.h). It makes an encrypted profile anew, and keeps it.
+ * So with a store nobody asks for the first page before the last browser has gone. If that stays, nobody gets a page.
+ *
  * NOBODY HAS THE PROFILE, and for a while nobody has wanted it: then World::store encrypts it, if there is one.
  *  - Nothing opens in a profile before the store has said that it is there. Whoever wants one that is being put away gets it back at once.
  *    That time counts for no other limit in here.
@@ -107,6 +111,7 @@ public:
         SessionVault::Cipher cipher;
         QString marksFile;
         ProfileStore* store = nullptr;                      ///< Null: the profiles stay as they are.
+        std::function<bool()> isLastGone = nullptr;         ///< See THE LAST BROWSER. If so, the next one opens nothing by itself.
     };
 
     enum class Purpose { Page, Erasing };                   ///< Erasing: to delete what is in the profile. Nothing opens beside it.
@@ -117,6 +122,8 @@ public:
     static constexpr long InUse = -2'147'024'864;
     /** The store could not get the profile back, see trouble(). Windows calls it ERROR_FILE_CORRUPT. */
     static constexpr long NotBack = -2'147'023'504;
+    /** The last browser has not gone. Edge says it with the same number, E_UNEXPECTED. */
+    static constexpr long LastThere = -2'147'418'113;
 
     struct Wish
     {
@@ -267,7 +274,8 @@ private:
     bool passesGate(const QString& name, Profile& profile, Opening& opening);
     void created(const QString& name, const void* browser, quint64 step, long result, const std::shared_ptr<KeptPage>& page);
     void fail(const QString& name, quint64 askedFor, long result);
-    void refuse(const QString& name);
+    bool isLastThere() const;
+    void refuse(const QString& name, long result = InUse);
     void refuseAll(const QString& name, long result);
     void knock(const QString& name);
     void knocked(const QString& name, quint64 knock, std::optional<bool> found);

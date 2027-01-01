@@ -225,6 +225,7 @@ QString describeError(HRESULT result)
 
 bool isFolderTaken(HRESULT result)
 {
+    static_assert(ProfileKeeper::LastThere == E_UNEXPECTED);
     // The first is what a browser says that has the folder for itself, the second one that was started with other switches.
     return result == E_UNEXPECTED || result == HRESULT_FROM_WIN32(ERROR_INVALID_STATE);
 }
@@ -259,7 +260,8 @@ Runtime::Runtime(LoaderApi loader, QString userDataFolder, ProfileStore* store, 
         .look = [this](const QString& profile) { return look(profile); },
         .cipher = memoryCipher(),
         .marksFile = QDir(m_userDataFolder).filePath(u"profiles-opened.txt"_s),
-        .store = m_store });
+        .store = m_store,
+        .isLastGone = [this] { return isLastGone(); } });
 }
 
 void Runtime::keepWith(ProfileStore& store)
@@ -300,11 +302,18 @@ void Runtime::askForEnvironment()
     if (FAILED(started) && m_starting) { refused(started); }
 }
 
+/** Whether no browser is there. The next one opens nothing by itself then. */
+bool Runtime::isLastGone() const
+{
+    if (isBrowserIn(m_userDataFolder)) { return false; }
+    forgetLastOpened(m_userDataFolder);
+    return true;
+}
+
 void Runtime::beforeABrowserStarts() const
 {
     static const QLoggingCategory signIns("hub.signins", QtInfoMsg);
-    if (isBrowserIn(m_userDataFolder)) { qCDebug(signIns) << "A browser starts, and there is one already"; }
-    else { forgetLastOpened(m_userDataFolder); }
+    if (!isLastGone()) { qCDebug(signIns) << "There is a browser already, so what it had open is not forgotten yet"; }
 }
 
 void Runtime::refused(HRESULT result)

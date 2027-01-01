@@ -265,6 +265,14 @@ Task Run::play(Step step, Findings& findings)
     QElapsedTimer since;
     since.start();
     if (!step.event.isEmpty()) { QTimer::singleShot(step.after, this, [this, step] { happen(step); }); }
+    // A page of WebView2 is a window of another program. A shortcut that is pressed on it comes back a moment later, also after the press that
+    // followed it, and would count as a second effect of that press, or of one before all these keys.
+    const bool isHeardLate = !step.keys.isEmpty() && QGuiApplication::platformName() == "windows"_L1;
+    if (isHeardLate)
+    {
+        m_presses->compareSince();
+        m_presses->rememberPresses(false);
+    }
     if (!beats.isEmpty()) { m_player->play(beats); }
     const bool types = step.action == "type"_L1;
     bool isWatched = false;
@@ -280,9 +288,7 @@ Task Run::play(Step step, Findings& findings)
         }
     }
     m_presses->watchTyping(nullptr);
-    // A page of WebView2 is a window of another program. A shortcut that is pressed on it comes back a moment later, also after the press that
-    // followed it, and would count as a second effect of that press.
-    if (!step.keys.isEmpty() && QGuiApplication::platformName() == "windows"_L1) { m_presses->forgetSince(); }
+    if (isHeardLate) { m_presses->rememberPresses(true); }
     if (step.action == "compose"_L1) { compose(step.text); }
     co_await Pause { 1 };
 

@@ -50,6 +50,12 @@ public:
     void compareSince();
     /** Something else is about to happen that may change it. */
     void forgetSince() { m_since.reset(); }
+    /** Whether compareSince() has anything to compare with. What a press does at once is looked at in any case. */
+    void rememberPresses(bool on)
+    {
+        m_remembers = on;
+        forgetSince();
+    }
     /**
      * This app was told to hide. Its page is asked first, so it can go a moment later, and a press that comes in between has nothing to do with
      * it. Holds for one time, and for exactly what hiding changes.
@@ -141,6 +147,7 @@ private:
     QSet<const QObject*> m_unsure;                          ///< Questions that got something just when they began to take it.
     std::optional<Facts> m_since;                           ///< As the last press has left everything.
     QString m_sinceWhat;                                    ///< The button of that press.
+    bool m_remembers = true;
     QSet<QString> m_hiding;                                 ///< Apps that were told to hide and were still there at the last press.
     quint64 m_turn = 0;                                     ///< Counts looked-at events, to notice one inside another.
     int m_links = 0;

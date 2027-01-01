@@ -354,8 +354,8 @@ if(BUILD_TESTING AND TARGET Qt6::Test)
         if(NOT name MATCHES "^tst_(core|vault)_")           # With ctest -j: windows would cover each other, and films would stutter.
             set_tests_properties(${name} PROPERTIES RUN_SERIAL TRUE)
         endif()
-        if(name STREQUAL "tst_engine_vault")
-            set_tests_properties(${name} PROPERTIES TIMEOUT 900) # About 80 starts of the engine.
+        if(name MATCHES "^tst_engine_(vault|views)$")       # About 80 starts of the engine, and about 230 cases with pages.
+            set_tests_properties(${name} PROPERTIES TIMEOUT 900)
         endif()
         if(name MATCHES "^tst_engine_|^tst_app_")
             # These need a display for everything they can test, a user other than root, and Chromium's own one-time

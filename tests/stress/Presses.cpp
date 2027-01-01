@@ -448,7 +448,7 @@ void Presses::watchClick(QAbstractButton& button, QEvent* event, const std::func
             }
         }
     }
-    if (sure)
+    if (sure && m_remembers)
     {
         m_since = facts();
         m_sinceWhat = name;

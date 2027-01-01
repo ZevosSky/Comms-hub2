@@ -15,6 +15,7 @@
 #include <QAbstractItemView>
 #include <QAccessible>
 #include <QCheckBox>
+#include <QFileDialog>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMap>
@@ -23,6 +24,7 @@
 #include <QRadioButton>
 #include <QScopeGuard>
 #include <QSignalSpy>
+#include <QStandardPaths>
 
 using namespace driver;
 using namespace Qt::StringLiterals;
@@ -347,7 +349,12 @@ private:
 
 private slots:
     void initTestCase_data() { eachTheme(); }
-    void initTestCase() { m_host = std::make_unique<ThemeHost>([] { return 1.0; }); }
+    void initTestCase()
+    {
+        m_host = std::make_unique<ThemeHost>([] { return 1.0; });
+        // Qt's own window for files begins where the last one was, also that of another program. Only the first one can then go back from our folder.
+        const QFileDialog first(nullptr, {}, QStandardPaths::writableLocation(QStandardPaths::PicturesLocation));
+    }
     void init()
     {
         QFETCH_GLOBAL(QString, theme);

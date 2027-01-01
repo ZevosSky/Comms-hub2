@@ -100,6 +100,16 @@ constexpr int MailAccount = 1;
 
 // ---- The service ------------------------------------------------------------------------------------------------------
 
+/** Counts also whoever goes again before a word of https. */
+class CountingServer final : public QSslServer
+{
+public:
+    int calls = 0;
+
+protected:
+    void incomingConnection(qintptr socket) override { ++calls; QSslServer::incomingConnection(socket); }
+};
+
 /** What it has kept it shows first. Then the number, and only then it gets its new sign-in. */
 constexpr char MailPage[] = R"html(<!doctype html><title>Gmail</title><script>
 const at = location.pathname;
@@ -180,7 +190,7 @@ public:
         tls.setLocalCertificate(test::certificate());
         m_server.setSslConfiguration(tls);
         m_server.listen(QHostAddress::LocalHost);
-        QObject::connect(&m_server, &QSslServer::startedEncryptionHandshake, &m_server, [this] { ++m_callers; });
+        QObject::connect(&m_server, &QSslServer::startedEncryptionHandshake, &m_server, [this] { ++m_handshakes; });
         QObject::connect(&m_server, &QSslServer::errorOccurred, &m_server, [this](QSslSocket* socket) { m_trouble = socket->errorString(); });
         QObject::connect(&m_server, &QTcpServer::pendingConnectionAvailable, &m_server, [this]
         {
@@ -203,7 +213,8 @@ public:
     /** For an engine that does not come: whether it has called at all. */
     QString heard() const
     {
-        return u"%1 callers, %2 requests, %3"_s.arg(m_callers).arg(m_requests).arg(m_trouble.isEmpty() ? u"no trouble"_s : u"trouble: "_s + m_trouble);
+        return u"it is at port %1 and had %2 callers, %3 of them with https, and %4 requests, %5"_s.arg(m_server.isListening() ? port() : 0).arg(m_server.calls)
+            .arg(m_handshakes).arg(m_requests).arg(m_trouble.isEmpty() ? u"no trouble"_s : u"trouble: "_s + m_trouble);
     }
 
     bool isForgiving = false;                               ///< It lets everybody in, and only writes down who has what.
@@ -305,8 +316,8 @@ private:
         });
     }
 
-    QSslServer m_server;
-    int m_callers = 0;
+    CountingServer m_server;
+    int m_handshakes = 0;
     int m_requests = 0;
     QString m_trouble;                                      ///< The last that has kept a caller from being heard.
     std::map<int, Account> m_accounts;
@@ -632,6 +643,14 @@ private slots:
 #ifdef Q_OS_UNIX
         if (geteuid() == 0) { QSKIP("The engine keeps its sandbox, so it does not run as root."); }
 #endif
+        // First without an engine: whatever fails after this is not the fault of the service.
+        QSslSocket caller;
+        caller.setPeerVerifyMode(QSslSocket::VerifyNone);
+        caller.connectToHostEncrypted(u"127.0.0.1"_s, m_service.port());
+        if (!QTest::qWaitFor([&caller] { return caller.isEncrypted(); }, LoadMs))
+        {
+            QFAIL(qPrintable(u"The service can't be called with https: %1, %2"_s.arg(caller.errorString(), m_service.heard())));
+        }
     }
     void init()
     {

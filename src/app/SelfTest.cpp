@@ -116,7 +116,7 @@ constexpr int ThinkMs = 500;       ///< Somebody reads a question.
 constexpr int CopyMs = 500;        ///< For Edge to hand out the cookies of a profile.
 constexpr int PutAwayMs = 500;     ///< Until an app that sleeps is encrypted, and really ten minutes.
 [[maybe_unused]] constexpr std::chrono::seconds EncryptAll(20);
-[[maybe_unused]] constexpr int LastMomentsMs = 2000; ///< A real browser has them for less than one second.
+[[maybe_unused]] constexpr int LastMomentsMs = 2000; ///< Once a page waits. Time for it to be asked for too early. Edge gives up after 5 s.
 constexpr int EndedInTheMiddle = 77;
 constexpr int OnceMoreMs = RunMs - 45000;  ///< After this nothing more is tried with an app that has lost something.
 constexpr int LastLossMs = RunMs - 100000; ///< No round of losesNothing() begins after this. What follows a loss takes time.
@@ -2839,13 +2839,13 @@ QString SelfTest::endsInTheMiddle()
         notePages();
         if (!problems.isEmpty()) { return when + problems.join(u"; "_s); }
     }
-    return {};
+    return judgeNotes();
 }
 
 /**
  * In its last moments a browser takes no page any more, but the file that says that it is there is still its own. The next one starts all the same,
  * waits for that file, and opens by itself the app that was used last. Here that one is encrypted. And here this test has the file, so that the last
- * browser is there for certain, and for longer than a real one.
+ * browser is there for certain, and goes only when a page has waited for it.
  */
 QString SelfTest::waitsForTheLastBrowser()
 {
@@ -2873,12 +2873,18 @@ QString SelfTest::waitsForTheLastBrowser()
     if (!callLastUsed(browser + u"Local State"_s, name)) { return u"it could not be written down which app was used last"_s; }
 
     expect({ m_b });
+    const qsizetype noted = s_notes.size();
     if (const QString problem = openHub(); !problem.isEmpty()) { return problem; }
+    const bool isWaitedFor = waitFor([noted]()
+    {
+        return std::any_of(s_notes.cbegin() + noted, s_notes.cend(), [](const QString& note) { return note.contains("waits for the last browser to end"_L1); });
+    });
     waitFor([]() { return false; }, LastMomentsMs);
     CloseHandle(std::exchange(lock, INVALID_HANDLE_VALUE));
     QElapsedTimer taken;
     taken.start();
     QStringList problems;
+    if (!isWaitedFor) { problems.append(u"no page waited for the last browser"_s); }
     if (const QString problem = comesBack(m_b, true); !problem.isEmpty()) { problems.append(m_b + u": "_s + problem); }
     print(u"      the first page had loaded %1 ms after the last browser was gone"_s.arg(taken.elapsed()));
     expect({ m_a });

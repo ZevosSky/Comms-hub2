@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Whole updates of the .tar.gz: a program that updates itself again and again, and what goes wrong in between.
+"""Whole updates of the .tar.xz: a program that updates itself again and again, and what goes wrong in between.
 
   archive.py <comms-hub> <folder> [ends]
 
 <comms-hub> is a test build that says it is 90.0.1, and <folder> the one that it was built with (COMMSHUB_UPDATE_TEST, see
-src/update/Module.cmake). Needs a display or QT_QPA_PLATFORM=offscreen, tar and openssl, and as a user other than root what the
+src/update/Module.cmake). Needs a display or QT_QPA_PLATFORM=offscreen, tar, xz and openssl, and as a user other than root what the
 program itself needs. Everything happens in a new folder below TMPDIR, also the program's settings. [ends]: how often the program
 is killed on its way, 10 if left out. Then it takes about ten minutes.
 """
@@ -64,8 +64,8 @@ class Trial:
         out.mkdir()
         made = self.work / f"made-{version}" / "comms-hub-native"
         self.make(version, made, change)
-        archive = out / f"comms-hub-native-{version}-linux-x86_64.tar.gz"
-        subprocess.run(["tar", "-C", made.parent, "-czf", archive, "comms-hub-native"], check=True)
+        archive = out / f"comms-hub-native-{version}-linux-x86_64.tar.xz"
+        subprocess.run(["tar", "-C", made.parent, "-I", "xz -0", "-cf", archive, "comms-hub-native"], check=True)
         prove = [sys.executable, HERE / "make_proof.py", "prove", self.releases, proof_of or version, archive]
         proof = subprocess.run(prove, capture_output=True, check=True).stdout
         (out / "proof.json").write_bytes(proof)
@@ -77,10 +77,10 @@ class Trial:
         fresh.write_text(f"{version}\n" + (f"fault {fault}\n" if fault else ""))
         fresh.replace(self.releases / "release.txt")
 
-    def start(self):
+    def start(self, **changed):
         # Without the last one a program that lacks its plugins could still find some.
         left_out = lambda name: name.startswith("XDG_") and name != "XDG_RUNTIME_DIR" or name == "QT_PLUGIN_PATH"
-        environment = {name: value for name, value in os.environ.items() if not left_out(name)} | {"HOME": str(self.home)}
+        environment = {name: value for name, value in os.environ.items() if not left_out(name)} | {"HOME": str(self.home)} | changed
         out = (self.work / "program.txt").open("a")
         self.running = subprocess.Popen([self.root / "bin/comms-hub"], env=environment, stdout=out, stderr=out, cwd=self.work)
 
@@ -167,6 +167,14 @@ def try_all(t, ends):
     asked = t.asked()
     time.sleep(LOOK + 10)
     t.say(t.asked() == asked and t.runs() == "90.0.2", "it is not fetched again")
+    t.end()
+
+    print("---- on a PC without xz")
+    t.publish("90.0.4")
+    t.start(PATH="/nowhere")
+    t.say(t.until(lambda: t.asked() == asked + 1, LOOK + 30), "only the proof is fetched")
+    time.sleep(5)
+    t.say(t.asked() == asked + 1 and not t.is_prepared("90.0.4") and t.runs() == "90.0.2" and t.is_whole(), "and the old version goes on")
     t.end()
 
     print("---- one that no longer starts when its turn has come")

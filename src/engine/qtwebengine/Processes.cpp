@@ -4,6 +4,7 @@
  */
 #include "engine/qtwebengine/Processes.h"
 
+#include "core/Languages.h"
 #include "engine/Engine.h"
 #include "engine/common/GraphicsCard.h"
 
@@ -13,6 +14,7 @@
 #include <QFileInfo>
 #include <QHash>
 #include <QLibrary>
+#include <QLocale>
 #include <QQuickWindow>
 #include <QtWebEngineCore/qtwebenginecoreglobal.h>
 
@@ -208,7 +210,11 @@ void Engine::prepareProcess(int& argc, char** argv)
     for (const char* name : DangerousVariables) { qunsetenv(name); }
     // While this variable is set, Qt WebEngine takes no switches from the program's own command line.
     startVariables.append("QTWEBENGINE_CHROMIUM_FLAGS");
-    qputenv(startVariables.constLast(), EngineFlags);
+    // Service workers hear of no other language than the engine's own. Qt calls that "en" where the page hears "en-US", and "en-POSIX" where it does
+    // not know the language of the system. The others keep Qt's short name: with "ar-EG" in place of "ar" the pages would write other digits.
+    const bool isAmerican = languagesForSites(QLocale::system().uiLanguages(QLocale::TagSeparator::Dash)).constFirst() == "en-US"_L1
+        || QLocale().bcp47Name() == "en-POSIX"_L1;
+    qputenv(startVariables.constLast(), EngineFlags + QByteArray(isAmerican ? " --lang=en-US" : ""));
 #ifdef Q_OS_LINUX
     if (const QByteArray helper = ownHelper(); !helper.isEmpty() && !qEnvironmentVariableIsSet("QTWEBENGINEPROCESS_PATH"))
     {

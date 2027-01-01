@@ -18,7 +18,7 @@ struct Copy
     {
         Foreign,                                            ///< Built by somebody himself, from a distribution, or the .zip.
         Installer,                                          ///< Windows, in the user's own programs.
-        Archive,                                            ///< The .tar.gz, wherever the user has unpacked it.
+        Archive,                                            ///< The .tar.xz, wherever the user has unpacked it.
         Deb,
         Rpm
     };

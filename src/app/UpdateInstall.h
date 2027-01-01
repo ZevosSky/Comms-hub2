@@ -36,6 +36,7 @@ public:
     virtual QString open(const QString& version, const QByteArray& proof) = 0;
     virtual QIODevice* file() = 0;                          ///< From open() to prepare() or close().
     virtual QString folder() const = 0;                     ///< On the disk where it needs room.
+    virtual int room() const { return 3; }                  ///< So many times the file, with the file itself.
     /**
      * On a thread of its own, once everything is written to file(). From here on nobody can exchange the file, and only now its hash is
      * taken. `isWrong` becomes true when it is not `sha256`. Ends early when `stop` is set.

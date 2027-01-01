@@ -27,6 +27,7 @@
 #include <filesystem>
 #include <iterator>
 #include <system_error>
+#include <utility>
 
 #ifdef __GLIBC__
 #include <malloc.h>
@@ -57,6 +58,9 @@ constexpr int LeavingMs = 100;
 /** Longer than Chromium writes the cookies of a profile that has gone. That took five flushes of the disk. */
 constexpr int LastWritesMs = 5000;
 constexpr int TrimMs = 3000;
+/** See overwriteAllFreed(): this long after a page has loaded for the first time, and this long after one was asked for if none does. */
+constexpr int FillMs = 3000;
+constexpr int LongestFillMs = 15000;
 /** Nobody says when the cookies are written. It took less than 60 ms. */
 constexpr int WriteMs = 250;
 /** At the end of the program: how long a print that is under way may take. */
@@ -181,6 +185,8 @@ QtWebEngineEngine::QtWebEngineEngine(EngineOptions options, const QString& guest
     m_trim.setInterval(TrimMs);
     connect(&m_trim, &QTimer::timeout, this, [] { malloc_trim(0); });
 #endif
+    m_fill.setSingleShot(true);
+    connect(&m_fill, &QTimer::timeout, this, &overwriteAllFreed);
 }
 
 QtWebEngineEngine::~QtWebEngineEngine()
@@ -278,7 +284,16 @@ std::unique_ptr<WebView> QtWebEngineEngine::createView(const Service& service, W
     host->setUserAgent(service);
     clearStartEnvironment(); // The first profile has started the engine, and that has read all of it by now.
     closeMemory();           // Never before that, see there. Its sandbox stands by now, and the first page brings the first sign-in.
-    return std::make_unique<QtWebView>(std::move(host), service, delegate);
+    auto view = std::make_unique<QtWebView>(std::move(host), service, delegate);
+    if (!std::exchange(m_hasOpened, true)) { m_fill.start(LongestFillMs); }
+    if (m_fill.isActive())                                  // Not only the first one: it may never answer.
+    {
+        connect(view.get(), &WebView::loadingChanged, &m_fill, [this](bool loading)
+        {
+            if (!loading && m_fill.remainingTime() > FillMs) { m_fill.start(FillMs); }
+        });
+    }
+    return view;
 }
 
 void QtWebEngineEngine::releaseProfile(const QString& serviceId)
@@ -302,6 +317,7 @@ void QtWebEngineEngine::letGo(const QString& id)
 
 void QtWebEngineEngine::pageGone(const QString& id)
 {
+    overwriteAllFreed();                                    // What this page knew is given back from here on.
     ++m_slots[id].leaving;
     QTimer::singleShot(LeavingMs, this, [this, id]
     {

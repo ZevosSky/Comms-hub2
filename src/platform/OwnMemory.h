@@ -21,10 +21,19 @@ namespace hub
 {
 
 /**
- * The first thing in main(): from now on freed memory is overwritten (Linux), a crash leaves no file with what was in memory, or
- * a report without it (Windows), and on Windows the memory is closed.
+ * The first thing in main(): a crash leaves no file with what was in memory (Linux), or a report without it (Windows), and on Windows the
+ * memory is closed.
  */
 void guardMemory();
+
+/**
+ * Linux only, and the first call is enough. What C++ deletes is overwritten from the start, in every library. From now on the C library does
+ * the same with most of the rest. It leaves out the last few small pieces of each size, which it keeps for the next one who asks: a short text
+ * of Qt, such as a password, can stay until its place is used again. This does not begin with the program, because the C library then also
+ * fills what it hands out: the driver of a graphics card asks for much that it never uses, most of it for the first page, and all of that
+ * would be taken.
+ */
+void overwriteAllFreed();
 
 /**
  * Linux only. Closes the memory for good, once only the last MemoryOpening is gone. Not before the browser engine runs: it builds its

@@ -73,7 +73,7 @@ QString fileName(Package package, const QString& version)
     switch (package)
     {
     case Package::WindowsInstaller: return u"Comms-Hub-Native-Setup.exe"_s;
-    case Package::Archive: return "comms-hub-native-"_L1 + version + "-linux-x86_64.tar.gz"_L1;
+    case Package::Archive: return "comms-hub-native-"_L1 + version + "-linux-x86_64.tar.xz"_L1;
     case Package::Deb: return "comms-hub-native_"_L1 + version + "_amd64.deb"_L1;
     case Package::Rpm: return "comms-hub-native-"_L1 + version + "-1.x86_64.rpm"_L1;
     }

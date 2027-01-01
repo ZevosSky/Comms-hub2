@@ -51,9 +51,9 @@ public:
 
     /**
      * Writes into `into`, which has to stay open and alive until finished() or cancel(). `folder`: on this disk there has to be room for
-     * three times the file, which is what unpacking takes. Empty: not asked.
+     * `room` times the file. Empty: not asked.
      */
-    void start(const QUrl& address, qint64 maxBytes, QIODevice& into, const update::Source& source, const QString& folder = {});
+    void start(const QUrl& address, qint64 maxBytes, QIODevice& into, const update::Source& source, const QString& folder = {}, int room = 1);
     void cancel();                                          ///< finished() does not come any more.
     bool isRunning() const { return m_reply != nullptr; }
 
@@ -69,6 +69,7 @@ private:
     QNetworkReply* m_reply = nullptr;                       ///< Borrowed from m_network.
     QIODevice* m_into = nullptr;
     QString m_folder;
+    int m_room = 1;
     qint64 m_maxBytes = 0;
     qint64 m_written = 0;
     qint64 m_length = -1;                                   ///< As announced, or -1.

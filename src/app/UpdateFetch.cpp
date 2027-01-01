@@ -76,11 +76,12 @@ void UpdateFetch::finish(End end)
     emit finished(end);
 }
 
-void UpdateFetch::start(const QUrl& address, qint64 maxBytes, QIODevice& into, const update::Source& source, const QString& folder)
+void UpdateFetch::start(const QUrl& address, qint64 maxBytes, QIODevice& into, const update::Source& source, const QString& folder, int room)
 {
     cancel();
     m_into = &into;
     m_folder = folder;
+    m_room = room;
     m_maxBytes = maxBytes;
     m_written = 0;
     m_length = -1;
@@ -107,7 +108,7 @@ void UpdateFetch::start(const QUrl& address, qint64 maxBytes, QIODevice& into, c
         if (m_reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() != 200) { return; }
         m_length = announcedLength(m_reply->rawHeader("Content-Length"));
         if (m_length > m_maxBytes) { finish(End::Refused); return; }
-        if (!m_folder.isEmpty() && QStorageInfo(m_folder).bytesAvailable() < m_length * 3) { finish(End::NoRoom); }
+        if (!m_folder.isEmpty() && QStorageInfo(m_folder).bytesAvailable() < m_length * m_room) { finish(End::NoRoom); }
     });
     connect(m_reply, &QNetworkReply::readyRead, this, &UpdateFetch::write);
     connect(m_reply, &QNetworkReply::finished, this, [this]()

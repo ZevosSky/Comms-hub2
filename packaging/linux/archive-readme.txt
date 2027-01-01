@@ -13,8 +13,8 @@ For printing on paper it needs CUPS (Debian, Ubuntu: libcups2). Without it there
 
 The engine in this version plays no H.264 video and no AAC sound, checks no spelling and cannot share a screen on Wayland. It
 gets security fixes only with a new version of Comms Hub. Those come by themselves as long as this folder and the one above
-belong to you alone; the settings can turn it off. An update replaces this folder, so keep nothing of your own in it. Until the
-new version has run for a while, the old one lies beside it in .comms-hub-native.update.
+belong to you alone and the program xz is there; the settings can turn it off. An update replaces this folder, so keep nothing
+of your own in it. Until the new version has run for a while, the old one lies beside it in .comms-hub-native.update.
 
 To remove it, delete this folder and the menu entry below ~/.local/share. Your settings and sign-ins are in
 ~/.config/Comms Hub Native. If you have encrypted the sign-ins, their key is in your keyring, as "Comms Hub: key of your apps'

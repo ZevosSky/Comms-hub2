@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Builds comms-hub with a web engine of its own and packs it as .tar.gz, .deb and .rpm. These are the packages for users: their
+# Builds comms-hub with a web engine of its own and packs it as .tar.xz, .deb and .rpm. These are the packages for users: their
 # engine is as new as the release. What it lacks is in README.md, "Packages".
 #   build-packages.sh <output folder> [conda environment]
-# Needs: python3, readelf, strip, dpkg-deb, rpmbuild. Not root.
+# Needs: python3, readelf, strip, xz, dpkg-deb, rpmbuild. Not root.
 # The bundle carries its own Qt, so one build runs on any distribution whose C library is as new as $glibc. All of that Qt and the
 # compiler are named in conda.lock, each package with its hash. ../renew.py renews that file.
 set -euo pipefail
@@ -13,7 +13,7 @@ env=${2:-$out/qt}
 glibc=2.28 # As in ../renew.py.
 . "$here/deb.sh"
 
-need python3 readelf strip dpkg-deb rpmbuild
+need python3 readelf strip xz dpkg-deb rpmbuild
 if [ ! -x "$env/bin/cmake" ]; then
     # Not one that may be installed here: it is micromamba that compares the hashes.
     [ -x "$out/micromamba/bin/micromamba" ] || python3 "$here/../fetch.py" micromamba "$out/micromamba"
@@ -59,8 +59,9 @@ mv "$archive/files.txt" "$archive/$name-$version/"
 # In the archive the folder has no version in its name, because the program replaces it with the next one. The list comes first:
 # whatever ends the unpacking, by it the rest can be cleared away.
 mv "$archive/$name-$version" "$archive/$name"
-tar -C "$archive" --owner=0 --group=0 -czf "$out/$name-$version-linux-x86_64.tar.gz" "$name/files.txt" --exclude="$name/files.txt" "$name"
-read -r first < <(tar -tzf "$out/$name-$version-linux-x86_64.tar.gz" 2> /dev/null)
+# -T1: in one piece. Newer versions of xz cut it for several threads, and then unpacking takes 600 MB of memory in place of 70.
+tar -C "$archive" --owner=0 --group=0 -I "xz -9e -T1" -cf "$out/$name-$version-linux-x86_64.tar.xz" "$name/files.txt" --exclude="$name/files.txt" "$name"
+read -r first < <(tar -tJf "$out/$name-$version-linux-x86_64.tar.xz" 2> /dev/null)
 if [ "$first" != "$name/files.txt" ]; then echo "files.txt is not the first in the archive, but $first." >&2; exit 1; fi
 
 # The question that polkit asks before it lets install-update run as root.
@@ -104,6 +105,6 @@ cp -a "$root/." "%{buildroot}/"
 /usr/share/icons/hicolor/scalable/apps/com.garyyang.commshub.native.svg
 /usr/share/polkit-1/actions/com.garyyang.commshub.native.policy
 EOF
-rpmbuild -bb --quiet --define "_topdir $(mktemp -d "$out/rpm.XXXXXX")" --define "_rpmdir $out" --define "_binary_payload w19.zstdio" \
+rpmbuild -bb --quiet --define "_topdir $(mktemp -d "$out/rpm.XXXXXX")" --define "_rpmdir $out" --define "_binary_payload w9.xzdio" \
     --define "_rpmfilename $name-$version-1.x86_64.rpm" "$out/$name.spec"
-ls -lh "$out"/*.deb "$out"/*.rpm "$out"/*.tar.gz
+ls -lh "$out"/*.deb "$out"/*.rpm "$out"/*.tar.xz

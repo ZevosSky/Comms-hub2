@@ -16,7 +16,7 @@ opened the public sign-in pages of some services. Nobody has signed in to a real
 - **Fedora:** `sudo dnf install ~/Downloads/comms-hub-native-<version>-1.x86_64.rpm`. **openSUSE:**
   `sudo zypper install --allow-unsigned-rpm ~/Downloads/comms-hub-native-<version>-1.x86_64.rpm`. The package is not signed, and without that option
   zypper stops. So compare the file first: "Packages" says how. On both it has been installed, started once without a window and removed (Fedora 45,
-  openSUSE Tumbleweed), but nobody has used it there. **Other Linux:** the `.tar.gz`, with a `README.txt`.
+  openSUSE Tumbleweed), but nobody has used it there. **Other Linux:** the `.tar.xz`, with a `README.txt`.
 - **Linux is a preview.** No H.264 video and no AAC sound, so some clips do not play and Teams may show no camera. No spell checking, no sharing of the
   screen on Wayland. Only a new release renews the web engine. It calls itself Chrome 140, which Slack refuses as too old. So apps at Slack's
   own address, and no others, are told the version of the engine's security fixes. Then its sign-in page comes (tried without an account), but
@@ -24,7 +24,9 @@ opened the public sign-in pages of some services. Nobody has signed in to a real
   sign-in page. That was on GitHub's machines; nobody has tried it at home yet. If it happens to you, Comms Hub says that the site has refused the
   page and offers to open it in your own browser.
 - **Sign in once to each app,** and keep the program you use now until that has worked. Have your second factors and Messenger's PIN at hand, and expect
-  mails about a new device.
+  mails about a new device. If the program you use now is the old Comms Hub (Electron): when every app has stayed signed in here for a few days,
+  uninstall it and delete its folder, `%APPDATA%\Comms Hub` or `~/.config/Comms Hub`. That holds a second set of your sign-ins. `Comms Hub Native` is
+  this program and its folder.
 - **An app that sleeps sends no alerts.** It falls asleep ten minutes after you have gone to another app, and after a start of Comms Hub it sends none
   until you open it. "Stay awake for alerts" in its right-click menu prevents both.
 - **An independent hobby project,** not connected with Google, Microsoft, Discord, Slack, Meta or any other service. They can refuse it at any time.
@@ -125,7 +127,7 @@ Condensed](https://github.com/jpt/barlow) for titles, both under the SIL Open Fo
 ## Packages
 
 A version tag makes GitHub build and test everything and prepare a release (`.github/workflows/release.yml`): an installer
-and a `.zip` for Windows, and for Linux a `.deb`, an `.rpm` and a `.tar.gz` with a web engine of their own. To check a file you
+and a `.zip` for Windows, and for Linux a `.deb`, an `.rpm` and a `.tar.xz` with a web engine of their own. To check a file you
 have downloaded, in the folder with it, `SHA256SUMS` and `proof.json`; the second line needs the [GitHub CLI](https://cli.github.com)
 and proves that this workflow has built the file, and from which commit. On Windows `Get-FileHash <file>` in PowerShell takes the
 place of the first.
@@ -163,7 +165,7 @@ installed it:
 | | A new version |
 | --- | --- |
 | Windows, with the installer | comes by itself |
-| Linux, `.tar.gz` | comes by itself, where its folder and the one above belong to you alone and hold nothing of yours |
+| Linux, `.tar.xz` | comes by itself, where its folder and the one above belong to you alone and hold nothing of yours. It needs the program `xz` |
 | Linux, `.deb` and `.rpm` of the releases | on a click on "Install". The system asks for your password |
 | Windows `.zip`, a package of a distribution, your own build | is only announced. "Open release page" is the way |
 
@@ -175,8 +177,8 @@ installed it:
 - **When it does not start.** The old version stays until the new one has run for half a minute. If that does not happen in two
   starts, the old one comes back, says so, and leaves that version alone. After half a minute there is no way back but the
   installer or the archive of the older version. An older web engine throws away cookies that a newer one has stored in a new
-  way, so for that time the `.tar.gz` keeps a copy of them. It does not do that for what sites store in other ways.
-- **What it cannot do.** With a `.deb` or an `.rpm` there is no old version beside the new one. The `.tar.gz` cannot renew what lies
+  way, so for that time the `.tar.xz` keeps a copy of them. It does not do that for what sites store in other ways.
+- **What it cannot do.** With a `.deb` or an `.rpm` there is no old version beside the new one. The `.tar.xz` cannot renew what lies
   outside of its folder, the menu entry and the AppArmor profile. Losing the power in the middle of an update has not been
   tried; ending the program at any moment is a test, see `tests/update/archive.py` and `tests/windows/update.ps1`.
 
@@ -262,9 +264,10 @@ Once the first page is open, a debugger can no longer attach to the program. In 
 Two scripts make the packages described above. Neither needs root. Both name what is missing before they start, use new work
 folders each time and delete nothing.
 
-- `packaging/linux/build-packages.sh <output folder>` builds the bundle that carries its own Qt, as `.tar.gz`, `.deb` and
-  `.rpm`, for systems with glibc 2.28 or later. It needs `sudo apt install python3 binutils dpkg rpm zstd`, and the first run
-  downloads about 460 MB (2 GB unpacked): the compiler, Qt and everything below it, each held to the hash in `conda.lock`.
+- `packaging/linux/build-packages.sh <output folder>` builds the bundle that carries its own Qt, as `.tar.xz`, `.deb` and
+  `.rpm`, for systems with glibc 2.28 or later. It needs `sudo apt install python3 binutils dpkg rpm zstd xz-utils`, and the
+  first run downloads about 460 MB (2 GB unpacked): the compiler, Qt and everything below it, each held to the hash in
+  `conda.lock`.
 - `packaging/linux/build-deb-system.sh <output folder>` packs the build above as a `.deb` of less than 2 MB for the Debian or
   Ubuntu release it runs on. When it stops because the engine is too old, `--old-engine` builds the package all the same. A
   second package, `comms-hub-native-dock-wayland`, holds the module for the dock. It asks for exactly the Qt it was built with:
@@ -275,10 +278,10 @@ else can read it is what keeps other programs out of the memory of the pages, so
 package of your own with `cmake --install`. Without it Comms Hub takes Qt's.
 
 The bundle's sound goes through ALSA and needs the plug-in for your sound server: `pipewire-alsa`, or `libasound2-plugins` with
-PulseAudio. The `.deb` and `.rpm` recommend it. Printing on paper goes through CUPS, which they bring along; with the `.tar.gz`
+PulseAudio. The `.deb` and `.rpm` recommend it. Printing on paper goes through CUPS, which they bring along; with the `.tar.xz`
 on a system without it there is only "Print to file (PDF)".
 
-The `.tar.gz` needs no installation: start `bin/comms-hub`. `./install-launcher.sh` adds it to your menu and, on Ubuntu 23.10
+The `.tar.xz` needs no installation: start `bin/comms-hub`. `./install-launcher.sh` adds it to your menu and, on Ubuntu 23.10
 and later, prints the two AppArmor commands. Run it again after you move the folder. The licence texts are in the folder
 `licenses`; for the code of other projects inside Qt and Chromium it links to Qt's lists.
 
@@ -525,7 +528,7 @@ The pages are treated as untrusted, even the ones you signed in to.
 - **Updates.** The app asks GitHub for the latest version number, after the start and at most once a day while you use it,
   and fetches a new one only from there, see "Updates". Before a file is unpacked or started it has to be the one that the proof
   names, and from then until it runs nobody can exchange it without being the same user. A version that is not newer is refused.
-- **Other programs of the same user** can change the program itself on Windows and with the `.tar.gz`, where no administrator is
+- **Other programs of the same user** can change the program itself on Windows and with the `.tar.xz`, where no administrator is
   asked: during an update, before it and after it. The `.deb` and the `.rpm` belong to the system, and there they cannot.
 - **What counts as a genuine release.** The code in `src/update` believes neither https nor the release page nor `SHA256SUMS`: who
   can exchange a file there can exchange those as well. It asks for `proof.json`, in which GitHub has signed the name and the hash
@@ -781,7 +784,7 @@ ninja -C build-test && ctest --test-dir build-test --output-on-failure
 ```
 
 `tests/update/make_proof.py` makes proofs with a key of their own, for the tests. Only a build with `-DCOMMSHUB_UPDATE_TEST=<folder>`
-trusts such a key, see `src/update/Module.cmake`: never give one to anybody. With it, `tests/update/archive.py` lets the `.tar.gz` update
+trusts such a key, see `src/update/Module.cmake`: never give one to anybody. With it, `tests/update/archive.py` lets the `.tar.xz` update
 itself from a server on this PC, again and again, also from false and broken files. For the installer `tests/windows/update.ps1` does
 that, on GitHub's Windows: `.github/workflows/windows-lab.yml` with "update". `COMMSHUB_NOISE=100000 build-test/tst_update_proof noise`
 changes the good proof so many times by chance and looks for one that still counts.

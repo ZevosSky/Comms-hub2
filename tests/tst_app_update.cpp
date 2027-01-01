@@ -4,6 +4,7 @@
  *
  * What a proof is worth has a test of its own (tst_update_proof.cpp). Here one is only a yes or a no.
  */
+#include "Helper.h"
 #include "app/SpareSignIns.h"
 #include "app/Updater.h"
 #include "core/Version.h"
@@ -22,6 +23,7 @@
 #include <QJsonObject>
 #include <QProcess>
 #include <QRegularExpression>
+#include <QScopeGuard>
 #include <QSignalSpy>
 #include <QStandardPaths>
 #include <QTcpServer>
@@ -31,6 +33,7 @@
 #include <QtEndian>
 
 #ifndef Q_OS_WIN
+#include <csignal>
 #include <unistd.h>
 #endif
 
@@ -40,6 +43,9 @@ using Status = UpdateInfo::Status;
 
 namespace
 {
+
+/** With a folder and a file: unpacks that archive beside that version, instead of running the tests. */
+const QString UnpackSwitch = u"--unpack"_s;
 
 QByteArray sha256(const QByteArray& data) { return QCryptographicHash::hash(data, QCryptographicHash::Sha256); }
 
@@ -130,6 +136,8 @@ public:
         QString openProblem;
         QString prepareProblem;
         QString finishProblem;
+        QString folder;
+        int room = 3;
         bool cancels = false;
         bool byItself = true;
         bool isOnTrial = false;
@@ -152,7 +160,8 @@ public:
         return m_buffer.open(QIODevice::ReadWrite) ? m_log->openProblem : u"no"_s;
     }
     QIODevice* file() override { return &m_buffer; }
-    QString folder() const override { return {}; }
+    QString folder() const override { return m_log->folder; }
+    int room() const override { return m_log->room; }
     QString prepare(const QString& version, const QByteArray& sha, const std::atomic_bool& stop, bool& isWrong) override
     {
         while (m_log->waits && !stop) { QThread::msleep(5); }
@@ -402,7 +411,7 @@ private slots:
         QCOMPARE(bench.log->calls, QStringList { u"open 9.1.0"_s });
         // Nothing but the three known addresses, whatever the answer says.
         QCOMPARE(bench.server.requests, (QStringList { u"/latest"_s, u"/download/v9.1.0/proof.json"_s,
-                                                       u"/download/v9.1.0/comms-hub-native-9.1.0-linux-x86_64.tar.gz"_s }));
+                                                       u"/download/v9.1.0/comms-hub-native-9.1.0-linux-x86_64.tar.xz"_s }));
         // Once more changes nothing and fetches nothing, and neither does a check that fails.
         QCOMPARE(bench.check(), Status::Ready);
         QCOMPARE(bench.fetched(), 2);
@@ -748,6 +757,22 @@ private slots:
         QCOMPARE(bench.check(), Status::Ready);
     }
 
+    void fetchesNothingWithoutRoomForAllOfIt()
+    {
+        const QTemporaryDir folder;
+        Bench bench;
+        bench.file = QByteArray(512 * 1024, 'a');
+        bench.publish(u"9.1.0"_s, bench.now.addDays(-2));
+        bench.log->folder = folder.path();
+        bench.log->room = std::numeric_limits<int>::max();  // No disk has a petabyte free.
+        bench.start();
+        QCOMPARE(bench.check(), Status::InstallFailed);
+        QCOMPARE(bench.updater->info().message, u"There is not enough room on the disk."_s);
+        QVERIFY(bench.log->written.isEmpty());
+        bench.log->room = 3;
+        QCOMPARE(bench.install(), Status::Ready);
+    }
+
     void whatIsAlteredStaysAltered()
     {
         Bench bench;
@@ -1034,6 +1059,58 @@ private slots:
         QCOMPARE(run(way, whole), QString());               // What was unpacked by then was in the way of nothing.
     }
 
+    void withoutXz()
+    {
+        const auto back = qScopeGuard([places = qgetenv("PATH")]() { qputenv("PATH", places); });
+        qputenv("PATH", m_folder->path().toUtf8());
+        ArchiveWay way(copy());
+        QCOMPARE(way.open(u"9.1.0"_s, {}), u"It cannot be unpacked without the program xz."_s); // So nothing is fetched.
+        QVERIFY(!std::filesystem::exists(copy().hidden) && ArchiveWay::isPossible(copy()));
+    }
+
+    void unpacksNothingHuge()
+    {
+        constexpr qint64 Limit = 8 * 1024 * 1024;
+        ArchiveWay way(copy(), Limit);
+        const QByteArray huge = archive(Program, 20 * Limit);
+        QVERIFY2(huge.size() < Limit / 50, qPrintable(QString::number(huge.size())));
+        QCOMPARE(run(way, huge), u"It is far too large."_s);
+        QVERIFY(way.prepared().isEmpty() && !std::filesystem::exists(copy().hidden));
+        QCOMPARE(run(way, archive()), QString());
+
+        // It is ended while it grows, and not only once all of it lies there: with this xz the end does not come.
+        const SlowXz xz(path(u"/places"_s));
+        QElapsedTimer timer;
+        timer.start();
+        QCOMPARE(run(way, huge), u"It is far too large."_s);
+        QVERIFY(timer.elapsed() < 15000);
+        QVERIFY(way.prepared().isEmpty() && !std::filesystem::exists(copy().hidden));
+    }
+
+    /** A tar that went on alone would write into the folder while the next start clears it away. */
+    void unpackingEndsWithTheProgram()
+    {
+#ifdef Q_OS_LINUX
+        write(path(u"/whole.tar.xz"_s), archive());
+        const SlowXz xz(path(u"/places"_s));
+        QProcess program;
+        startSelf(program, { UnpackSwitch, m_root, path(u"/whole.tar.xz"_s) });
+        QTRY_VERIFY(QFile::exists(path(u"/.comms-hub-native.update/bin/package.txt"_s)));
+        const QByteArray tar = read(u"/proc/%1/task/%1/children"_s.arg(program.processId())).trimmed();
+        const auto isRunning = [&tar]()
+        {
+            const QByteArray state = read(u"/proc/%1/stat"_s.arg(QString::fromLatin1(tar)));
+            return state.contains(" (tar) ") && !state.contains(" (tar) Z");
+        };
+        QVERIFY2(isRunning(), tar);
+        program.kill();
+        QVERIFY(program.waitForFinished());
+        QTRY_VERIFY(!isRunning());
+#else
+        QSKIP("Linux only");
+#endif
+    }
+
     void whereAnArchiveCannotBeReplaced()
     {
         write(m_root + u"/data/config.json"_s, "{}");
@@ -1107,7 +1184,36 @@ private slots:
         }
     }
 
+public:
+    /** For unpackingEndsWithTheProgram(), in a program of its own. */
+    static int unpack(const QString& root, const QString& archive)
+    {
+        ArchiveWay way(update::copyAt(update::Path((root + u"/bin/comms-hub"_s).toStdString())));
+        return run(way, read(archive)).isEmpty() ? 0 : 1;
+    }
+
 private:
+    /** While it lives, the xz that is found first hands out all there is, and then does not end for 20 seconds. */
+    class SlowXz
+    {
+    public:
+        explicit SlowXz(const QString& folder) : m_pid(folder + u"/pid"_s)
+        {
+            write(folder + u"/xz"_s, "#!/bin/sh\necho $$ > '" + m_pid.toUtf8() + "'\nPATH='" + m_places + "'\nxz \"$@\"\nexec sleep 20\n", true);
+            qputenv("PATH", folder.toUtf8() + ':' + m_places);
+        }
+        ~SlowXz()
+        {
+            qputenv("PATH", m_places);
+            // Or ctest waits for it, because it holds the output of this test.
+            if (const pid_t pid = read(m_pid).trimmed().toInt(); pid > 0) { ::kill(pid, SIGKILL); }
+        }
+
+    private:
+        QByteArray m_places = qgetenv("PATH");
+        QString m_pid;
+    };
+
     QString path(const QString& name) const { return m_folder->path() + name; }
     update::Copy copy() const { return update::copyAt(update::Path((m_root + u"/bin/comms-hub"_s).toStdString())); }
 
@@ -1136,17 +1242,20 @@ private:
         write(folder + u"/files.txt"_s, lines);
     }
 
+    static constexpr const char* Program = "#!/bin/sh\nsleep 0.3\necho 'Comms Hub 9.1.0'\n"; // A real one takes its time, too.
+
     /** As build-packages.sh makes it: the list first, for by it the rest is cleared away. Else each disk has an order of its own. */
-    QByteArray archive(const QByteArray& program = "#!/bin/sh\nsleep 0.3\necho 'Comms Hub 9.1.0'\n") const // A real one takes its time, too.
+    QByteArray archive(const QByteArray& program = Program, qint64 zeros = 0) const
     {
         const QTemporaryDir work;
         const QString folder = work.path() + u"/comms-hub-native"_s;
         write(folder + u"/bin/comms-hub"_s, program, true);
         write(folder + u"/bin/package.txt"_s, "archive\n");
         write(folder + u"/lib/libone.so"_s, QByteArray(100000, 'l') + program);
+        if (zeros > 0) { write(folder + u"/lib/libzero.so"_s, QByteArray(zeros, '\0')); }
         list(folder);
         QProcess tar;
-        tar.start(u"tar"_s, { u"-C"_s, work.path(), u"-czf"_s, u"-"_s, u"comms-hub-native/files.txt"_s, u"--exclude=comms-hub-native/files.txt"_s, u"comms-hub-native"_s });
+        tar.start(u"tar"_s, { u"-C"_s, work.path(), u"-cJf"_s, u"-"_s, u"comms-hub-native/files.txt"_s, u"--exclude=comms-hub-native/files.txt"_s, u"comms-hub-native"_s });
         return tar.waitForFinished() ? tar.readAllStandardOutput() : QByteArray();
     }
 
@@ -1168,5 +1277,13 @@ private:
 #endif
 };
 
-QTEST_GUILESS_MAIN(TestAppUpdate)
+int main(int argc, char** argv)
+{
+    QCoreApplication app(argc, argv);
+#ifndef Q_OS_WIN
+    if (const QStringList given = QCoreApplication::arguments(); given.value(1) == UnpackSwitch) { return TestAppUpdate::unpack(given.value(2), given.value(3)); }
+#endif
+    TestAppUpdate test;
+    return QTest::qExec(&test, argc, argv);
+}
 #include "tst_app_update.moc"

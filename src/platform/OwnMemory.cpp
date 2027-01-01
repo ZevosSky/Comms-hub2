@@ -5,6 +5,7 @@
 #include "platform/OwnMemory.h"
 
 #include <cstdlib>
+#include <utility>
 
 #ifdef __linux__
 #include <cerrno>
@@ -16,7 +17,11 @@
 #include <unistd.h>
 #endif
 #ifdef __GLIBC__
+#include "vault/CryptoMemory.h"                             // Whether this build leaves the heap to the sanitizer.
+
+#include <cstring>
 #include <malloc.h>
+#include <new>
 #endif
 #ifdef _WIN32
 #include <windows.h>
@@ -54,7 +59,7 @@ bool isLeftOpen()
 namespace
 {
 
-/** What freed memory is filled with. Any number but 0, which switches it off. */
+/** What the C library fills freed memory with. Any number but 0, which switches it off. */
 constexpr int Filling = 85;
 
 /**
@@ -101,8 +106,19 @@ void guardMemory()
     if (isLeftOpen()) { return; }
     limitCoreFiles(true);
 #ifdef __GLIBC__
-    mallopt(M_PERTURB, Filling);
     mallopt(M_MMAP_THRESHOLD, LargePiece);
+#endif
+}
+
+void overwriteAllFreed()
+{
+#ifdef __GLIBC__
+    static bool isDone = false;
+    if (isLeftOpen() || std::exchange(isDone, true)) { return; }
+    // Other threads may be at work in the C library. They find the old number or the new one. The way back would not be safe: calloc()
+    // looks at it twice, and would then hand out the filling for zeros.
+    mallopt(M_PERTURB, Filling);
+    malloc_trim(0);                                         // What is free already is not filled any more. Whole pages of it go back.
 #endif
 }
 
@@ -249,6 +265,7 @@ void guardMemory()
     if (const auto setFlags = entryPoint<SetFlags>(GetModuleHandleW(L"kernel32.dll"), "WerSetFlags")) { setFlags(NoHeap); }
 }
 
+void overwriteAllFreed() {}
 void closeMemory() {}
 
 bool isOpenToOthers(qint64 processId)
@@ -285,6 +302,7 @@ MemoryOpening::~MemoryOpening() {}
 #else
 
 void guardMemory() {}
+void overwriteAllFreed() {}
 void closeMemory() {}
 bool isOpenToOthers(qint64) { return true; }
 MemoryOpening::MemoryOpening() = default;
@@ -293,3 +311,37 @@ MemoryOpening::~MemoryOpening() {}
 #endif
 
 } // namespace hub
+
+#if defined(__GLIBC__) && !defined(HUB_HAS_ADDRESS_SANITIZER)
+
+namespace
+{
+
+/**
+ * To the end of the piece, which may lie behind what was asked for. Where the compiler sees how much that was, _FORTIFY_SOURCE takes it for a
+ * mistake and ends the program, so this is never a part of its caller.
+ *
+ * The second word is left alone. The C library keeps its mark there while it holds a small piece, and by that it notices when somebody gives
+ * the same one back twice. In most cases it sets the mark now, and that overwrites the word as well.
+ */
+[[gnu::noinline]] void overwriteAndFree(void* piece) noexcept
+{
+    constexpr std::size_t Kept = 2 * sizeof(void*);
+    if (const std::size_t size = malloc_usable_size(piece); size > Kept)
+    {
+        *static_cast<void* volatile*>(piece) = nullptr;     // Volatile, or the compiler leaves it out: nobody reads it any more.
+        explicit_bzero(static_cast<char*>(piece) + Kept, size - Kept);
+    }
+    std::free(piece);
+}
+
+} // namespace
+
+// For the whole process, the browser engine and the driver of the graphics card included. By the C++ standard every other form calls one of
+// these. operator new stays the C++ library's: whoever asks, it has the piece from malloc() or aligned_alloc(), and free() takes both.
+void operator delete(void* piece) noexcept { overwriteAndFree(piece); }
+void operator delete(void* piece, std::size_t) noexcept { overwriteAndFree(piece); }
+void operator delete(void* piece, std::align_val_t) noexcept { overwriteAndFree(piece); }
+void operator delete(void* piece, std::size_t, std::align_val_t) noexcept { overwriteAndFree(piece); }
+
+#endif

@@ -74,6 +74,8 @@ private:
     QSet<QString> m_removed;                      ///< Ids whose folder has been taken away since the start, and that nobody has used again.
     QSemaphore m_quitting;                        ///< Free once the program ends: then nobody waits for late writes.
     QTimer m_trim;                                ///< Runs for a moment after a page has gone.
+    QTimer m_fill;                                ///< Runs once, until a page has loaded.
+    bool m_hasOpened = false;                     ///< There has been a page.
     QThreadPool m_disk;                           ///< Deletes folders. Its destructor waits for the running job.
 };
 

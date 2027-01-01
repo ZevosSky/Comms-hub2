@@ -69,7 +69,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y xvfb xauth dbus-x11 fuse3 fonts-dejavu-core libgl1-mesa-dri ./files/*.deb
           mkdir portable
-          tar -xzf files/*.tar.gz -C portable --strip-components=1
+          tar -xJf files/*.tar.xz -C portable --strip-components=1
       - name: Build what opens the pages
         if: inputs.pages != ''
         timeout-minutes: 25

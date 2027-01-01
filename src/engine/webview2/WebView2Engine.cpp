@@ -8,6 +8,7 @@
 #include "engine/webview2/WebView2Engine.h"
 
 #include "core/ConfigStore.h"
+#include "engine/common/GraphicsCard.h"
 #include "engine/webview2/WebView2View.h"
 
 #include <QCoreApplication>
@@ -87,7 +88,7 @@ WebView2Engine::WebView2Engine(std::shared_ptr<Runtime> runtime, const QString& 
 
 QString WebView2Engine::description() const
 {
-    return u"Microsoft Edge WebView2 %1"_s.arg(m_runtime->version());
+    return u"Microsoft Edge WebView2 %1%2"_s.arg(m_runtime->version(), drawsWithoutGraphicsCard() ? u", no GPU"_s : QString());
 }
 
 std::unique_ptr<WebView> WebView2Engine::createView(const Service& service, WebViewDelegate& delegate)
@@ -151,6 +152,7 @@ QList<qint64> WebView2Engine::sharedProcessIds() const
 void Engine::prepareProcess(int& argc, char** argv)
 {
     webview2::removeBrowserVariables();
+    webview2::drawWithoutGraphicsCard(refusesGraphicsCard(argc, argv));
 
     int kept = std::min(argc, 1);
     for (int index = kept; index < argc; ++index)

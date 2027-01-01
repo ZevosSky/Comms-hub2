@@ -48,6 +48,10 @@ constexpr int FolderAgainMs = 250;
 /** Of the self-test: another program that would like to have what is in the folder. It shares, and it asks only once. */
 enum class Guest { No, Yes };
 
+/** For every browser from now on, see GraphicsCard.h. All that share a data folder have to be told the same, or Edge refuses. */
+void drawWithoutGraphicsCard(bool isWithout);
+bool drawsWithoutGraphicsCard();
+
 /** Joins the GUI thread's single-threaded apartment for as long as COM objects are held. */
 class ComApartment
 {

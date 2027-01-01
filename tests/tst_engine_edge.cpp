@@ -4,6 +4,7 @@
  *        that went with its browser nothing at all but to close it. Edge's part is played here, so it needs no engine and no page.
  *        A real Edge has stopped the whole program over a frame that was treated otherwise.
  */
+#include "engine/common/GraphicsCard.h"
 #ifdef _WIN32
 #include "boxes/Box.h"
 #include "engine/common/SignInDialog.h"
@@ -13,6 +14,7 @@
 
 #include <QDir>
 #include <QFile>
+#include <QScopeGuard>
 #include <QTemporaryDir>
 #include <QTest>
 
@@ -398,6 +400,7 @@ private slots:
     void aReloadSendsNoFormUnasked();
     void profileIsDeleted();
     void theFolderIsForUsAlone();
+    void drawsWithoutTheGraphicsCardWhenTold();
     void aNewBrowserOpensNothingByItself();
     void aTakenFolderIsWaitedFor_data();
     void aTakenFolderIsWaitedFor();
@@ -647,7 +650,32 @@ void TestEdge::theFolderIsForUsAlone()
         QVERIFY(runtime.hasEnvironment());
         QCOMPARE(edge.isForUsAlone, guest == Guest::No);
         QVERIFY(edge.switches.contains(u"--auth-server-allowlist=comms-hub.invalid"_s)); // Nobody gets the account of Windows unasked.
+        QVERIFY(!edge.switches.contains(u"gpu"_s));
     }
+#endif
+}
+
+void TestEdge::drawsWithoutTheGraphicsCardWhenTold()
+{
+    const auto refuses = [](std::initializer_list<const char*> words)
+    {
+        return hub::refusesGraphicsCard(static_cast<int>(words.size()), std::data(words));
+    };
+    QVERIFY(refuses({ "hub", "--no-gpu" }));
+    QVERIFY(refuses({ "hub", "--profile-dir", "x", "--no-gpu" }));
+    QVERIFY(!refuses({ "hub", "--profile-dir", "--no-gpu" }));
+    QVERIFY(!refuses({ "--no-gpu" }));
+    QVERIFY(!refuses({ "hub", "--no-gpus", "no-gpu" }));
+#ifdef Q_OS_WIN
+    QTemporaryDir folder;
+    Edge edge;
+    const auto restore = qScopeGuard([] { drawWithoutGraphicsCard(false); });
+    drawWithoutGraphicsCard(true);
+    Runtime runtime(Edge::loader(), folder.path());
+    runtime.requestEnvironment();
+    QVERIFY(runtime.hasEnvironment());
+    QVERIFY(edge.switches.endsWith(u" --disable-gpu"_s));
+    QVERIFY(edge.switches.contains(u"--auth-server-allowlist=comms-hub.invalid "_s)); // All others are still there.
 #endif
 }
 

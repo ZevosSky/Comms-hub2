@@ -368,7 +368,7 @@ Its limits:
 ## Options
 
 ```
-comms-hub [--hidden] [--profile-dir <path>] [--self-test [--encrypt]] [--version] [--help]
+comms-hub [--hidden] [--profile-dir <path>] [--no-gpu] [--self-test [--encrypt]] [--version] [--help]
 ```
 
 - `--hidden` starts in the tray. "Start at login" uses it.
@@ -379,6 +379,9 @@ comms-hub [--hidden] [--profile-dir <path>] [--self-test [--encrypt]] [--version
   users could put a folder of theirs in its place, and it says so once when the disk or a group may let others in. On Windows a
   folder that it makes outside of your user folder can be opened by you and by administrators only; if you made it yourself and
   others can open it, it says so.
+- `--no-gpu` draws without the graphics card until the next start, for a driver that makes trouble and to see what the card costs. On Windows
+  the settings then say "no GPU" by the version. It need not be the lighter way: on Linux each app that is awake then keeps two pictures as
+  large as its page in ordinary memory, and the processor has to decode films and calls. Not tried on a PC with a graphics card yet.
 - `--version` prints the version, on Linux also that of the web engine and up to where it has the security fixes.
 - `--self-test` proves that the engine and the app work together on this PC. It runs the real app with a temporary
   profile against small web servers on 127.0.0.1 (on Linux also one whose certificate must be refused), loads nothing from

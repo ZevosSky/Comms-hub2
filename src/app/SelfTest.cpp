@@ -1564,7 +1564,10 @@ std::unique_ptr<QProcess> SelfTest::startGuest(const QStringList& words)
 {
     auto guest = std::make_unique<QProcess>();
     guest->setProcessChannelMode(QProcess::ForwardedErrorChannel);
-    guest->start(QCoreApplication::applicationFilePath(), QStringList(u"--self-test-guest"_s) + words, QIODevice::ReadOnly);
+    QStringList options { u"--self-test-guest"_s };
+    // Edge would refuse a guest that wants something else of it, and not because the folder is ours.
+    if (const QString noGpu = u"--no-gpu"_s; QCoreApplication::arguments().contains(noGpu)) { options.append(noGpu); }
+    guest->start(QCoreApplication::applicationFilePath(), options + words, QIODevice::ReadOnly);
     return guest;
 }
 

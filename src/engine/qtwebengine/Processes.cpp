@@ -5,6 +5,7 @@
 #include "engine/qtwebengine/Processes.h"
 
 #include "engine/Engine.h"
+#include "engine/common/GraphicsCard.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -214,7 +215,7 @@ void Engine::prepareProcess(int& argc, char** argv)
         startVariables.append("QTWEBENGINEPROCESS_PATH");
         qputenv(startVariables.constLast(), helper);
     }
-    if (usesSoftwareDrawing(u"/dev"_s))
+    if (refusesGraphicsCard(argc, argv) || usesSoftwareDrawing(u"/dev"_s))
     {
         QQuickWindow::setSceneGraphBackend(u"software"_s);  // The engine goes by this and leaves OpenGL alone as well.
         startVariables.append("QT_XCB_GL_INTEGRATION");

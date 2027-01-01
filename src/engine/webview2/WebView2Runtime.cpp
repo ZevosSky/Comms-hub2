@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <string>
 
 using namespace Qt::StringLiterals;
 
@@ -43,6 +44,10 @@ constexpr auto OldestRuntime = L"110.0.1587.40";
  */
 constexpr auto BrowserArguments =
     L"--autoplay-policy=no-user-gesture-required --disk-cache-size=67108864 --auth-server-allowlist=comms-hub.invalid";
+
+/** With --no-gpu. Edge still has its process for drawing, without the driver of the card in it. */
+constexpr auto WithoutGraphicsCard = L" --disable-gpu";
+bool isWithoutGraphicsCard = false;
 
 /** After this long without an answer the environment may be asked for again. */
 constexpr qint64 EnvironmentAnswerMs = 30000;
@@ -91,7 +96,8 @@ public:
 
     HRESULT STDMETHODCALLTYPE get_AdditionalBrowserArguments(LPWSTR* value) override
     {
-        return copyText(BrowserArguments, value);
+        const std::wstring arguments = std::wstring(BrowserArguments) + (isWithoutGraphicsCard ? WithoutGraphicsCard : L"");
+        return copyText(arguments.c_str(), value);
     }
     HRESULT STDMETHODCALLTYPE put_AdditionalBrowserArguments(LPCWSTR) override { return E_NOTIMPL; }
 
@@ -221,6 +227,16 @@ bool isFolderTaken(HRESULT result)
 {
     // The first is what a browser says that has the folder for itself, the second one that was started with other switches.
     return result == E_UNEXPECTED || result == HRESULT_FROM_WIN32(ERROR_INVALID_STATE);
+}
+
+void drawWithoutGraphicsCard(bool isWithout)
+{
+    isWithoutGraphicsCard = isWithout;
+}
+
+bool drawsWithoutGraphicsCard()
+{
+    return isWithoutGraphicsCard;
 }
 
 Runtime::Runtime(LoaderApi loader, QString userDataFolder, ProfileStore* store, Guest guest, bool beginsNewLogs)

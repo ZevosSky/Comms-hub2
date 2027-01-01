@@ -600,6 +600,36 @@ private slots:
     }
 
 #if __has_include(<QWebEngineView>) && defined(Q_OS_LINUX)
+    /** The way of drawing is set before the first window, so this looks at what is set and puts it back. */
+    void drawsWithoutTheGraphicsCardWhenTold()
+    {
+        const QByteArrayList names { "QT_QUICK_BACKEND", "QT_XCB_GL_INTEGRATION", "QTWEBENGINE_CHROMIUM_FLAGS" };
+        const auto restore = qScopeGuard([names, backend = QQuickWindow::sceneGraphBackend(), before = QProcessEnvironment::systemEnvironment()]
+        {
+            QQuickWindow::setSceneGraphBackend(backend);
+            for (const QByteArray& name : names)
+            {
+                const QString key = QString::fromLatin1(name);
+                if (before.contains(key)) { qputenv(name.constData(), before.value(key).toLocal8Bit()); }
+                else { qunsetenv(name.constData()); }
+            }
+        });
+        const auto backendWith = [](QByteArrayList words)
+        {
+            qputenv("QT_QUICK_BACKEND", "rhi");             // Else a machine without a card draws that way anyhow.
+            QQuickWindow::setSceneGraphBackend(QString());
+            std::vector<char*> argv;
+            for (QByteArray& word : words) { argv.push_back(word.data()); }
+            argv.push_back(nullptr);
+            int argc = static_cast<int>(words.size());
+            Engine::prepareProcess(argc, argv.data());
+            return qMakePair(QQuickWindow::sceneGraphBackend(), argc);
+        };
+        QCOMPARE(backendWith({ "hub", "--no-gpu" }), qMakePair(u"software"_s, 2));
+        QCOMPARE(qgetenv("QT_XCB_GL_INTEGRATION"), "none");
+        QVERIFY(backendWith({ "hub", "--hidden" }).first != u"software"_s);
+    }
+
     void drawsWithoutOpenGlWhereThereIsNoGraphicsCard()
     {
         const QStringList variables { u"QT_QUICK_BACKEND"_s, u"QMLSCENE_DEVICE"_s, u"QSG_RHI_BACKEND"_s, u"QT_XCB_GL_INTEGRATION"_s };

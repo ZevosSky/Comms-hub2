@@ -123,7 +123,7 @@ jobs:
           windeployqt --release build/comms-hub.dll | Out-Null
           tests/windows/crashes.ps1 keep
           $failed = 0
-          foreach ($run in "build", "stage", "stage --encrypt") {
+          foreach ($run in "build --no-gpu", "stage", "stage --encrypt") { # This machine has no graphics card: the first shows that pages are drawn, no more.
             $folder, $more = -split $run
             $p = Start-Process "$folder/comms-hub.exe" ("--self-test $more".Trim()) -PassThru -RedirectStandardOutput "self-test-$folder$more.txt"
             $null = $p.Handle # Without this the exit code stays empty.

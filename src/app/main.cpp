@@ -74,6 +74,7 @@ constexpr char HelpText[] =
     "  --hidden              Start in the notification area.\n"
     "  --profile-dir <path>  Keep settings and sign-ins in this folder instead of the usual one.\n"
     "                        Choose one where only you can write.\n"
+    "  --no-gpu              Draw without the graphics card, until the next start.\n"
     "  --self-test           Check the browser engine and the app on this PC, print the results and exit.\n"
     "  --encrypt             With --self-test: the same with encrypted sign-ins.\n"
     "  -v, --version         Print the version, on Linux also that of the web engine, and exit.\n"
@@ -230,7 +231,8 @@ Wishes readCommandLine(const QStringList& arguments)
     const QCommandLineOption encrypt(u"encrypt"_s);
     const QCommandLineOption profile(u"profile-dir"_s, {}, u"path"_s);
     const QCommandLineOption guest(u"self-test-guest"_s);
-    parser.addOptions({ hidden, selfTest, encrypt, guest, profile });
+    const QCommandLineOption noGpu(u"no-gpu"_s);            // Of the engine, see GraphicsCard.h. Here it only has to be known.
+    parser.addOptions({ hidden, selfTest, encrypt, guest, profile, noGpu });
     Wishes wishes;
     if (!parser.parse(arguments)) { wishes.problem = parser.errorText(); }
     wishes.folder = parser.value(profile);

@@ -72,6 +72,9 @@ These have no right or wrong. What you think of them decides.
 Open the same apps in the old program, wait three minutes, and read "Memory" in the Task Manager for the whole group. Quit it, and do the same with the new one. Edge's
 part may stand in a group of its own ("WebView2"). A rough figure is enough; the agent's list measures it exactly. Report the figures whichever way they come out.
 
+If you unfold the group, one line is the graphics process ("GPU Process"). Its figure alone is worth a note as well: it is the most that turning off hardware
+acceleration could save.
+
 ## 7. If you have them
 
 - **Google Messages,** with an Android phone that has the app of that name: "+", "Google Messages". Where does it stop, if it does?

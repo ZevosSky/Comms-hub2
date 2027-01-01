@@ -170,6 +170,9 @@ This is the reason for the program, so **report the figures whichever way they c
 4. **What counts:** the sums of `WorkingSetPrivate` and of `PrivateBytes` from `Win32_PerfRawData_PerfProc_Process`, and the number of processes, each
    once by its id. Old: `Comms Hub.exe` and its children. New: `comms-hub.exe`, every `msedgewebview2.exe` whose command line holds
    `--webview-exe-name=comms-hub.exe`, and their children. Print no command lines: they hold paths and names. Compare one sum with the Task Manager.
+5. **The graphics process by itself,** in every run: the same two figures for the one whose command line holds `--type=gpu-process`, and what Windows says of
+   it in the counters `\GPU Process Memory(pid_<id>*)\Dedicated Usage` and `\GPU Process Memory(pid_<id>*)\Shared Usage`. It is the most that drawing without the
+   graphics card could save, and no build machine has a card. Say which card it was: a laptop has two.
 
 ### 2.6 WeChat's own program
 

@@ -471,6 +471,8 @@ private slots:
     void theFolderIsForUsAlone();
     void drawsWithoutTheGraphicsCardWhenTold();
     void aNewBrowserOpensNothingByItself();
+    void nobodyAsksForAPageWhileTheLastBrowserEnds_data();
+    void nobodyAsksForAPageWhileTheLastBrowserEnds();
     void aTakenFolderIsWaitedFor_data();
     void aTakenFolderIsWaitedFor();
     void nobodyDeletesInATakenFolder();
@@ -794,6 +796,61 @@ void TestEdge::aNewBrowserOpensNothingByItself()
     runtime.open(browser, QString::fromWCharArray(Profile), ProfileKeeper::Purpose::Page, [&isMade](long, ICoreWebView2Controller*) { isMade = true; });
     QTRY_VERIFY(isMade);
     QCOMPARE(list(), after);
+#endif
+}
+
+void TestEdge::nobodyAsksForAPageWhileTheLastBrowserEnds_data()
+{
+    QTest::addColumn<bool>("isEncrypted");
+    QTest::newRow("encrypted") << true;
+    QTest::newRow("not encrypted") << false;
+}
+
+/**
+ * In its last moments a browser takes no page any more, but still has its lock file. Whoever asks for a page then gets a new browser, and that opens
+ * what the last one had open. It makes an encrypted profile anew and keeps it. Without encryption that profile is there, and nobody has to wait.
+ */
+void TestEdge::nobodyAsksForAPageWhileTheLastBrowserEnds()
+{
+#ifdef Q_OS_WIN
+    struct Store final : ProfileStore
+    {
+        void run(Task, const QString&, Answer answer) override { QTimer::singleShot(0, qApp, [answer = std::move(answer)] { answer({}); }); }
+        void stop(const QString&) override {}
+        bool canGoBack(const QString&) const override { return false; }
+        void proved(const QString&) override {}
+        QStringList inTheClear() const override { return {}; }
+        void found(const QString&, const QString&) override {}
+        int putAwayAfterMs() const override { return 600'000; }
+        int settleAfterMs() const override { return 600'000; }
+    };
+    QFETCH(const bool, isEncrypted);
+    QTemporaryDir folder;
+    const QString inside = folder.filePath(u"EBWebView/"_s);
+    QVERIFY(QDir().mkpath(inside));
+    QFile state(inside + u"Local State"_s);
+    QVERIFY(state.open(QIODevice::WriteOnly) && state.write(R"({"profile":{"last_active_profiles":[],"last_used":"another"}})") > 0);
+    state.close();
+    // As Chromium has it.
+    const HANDLE last = CreateFileW(QDir::toNativeSeparators(inside + u"lockfile"_s).toStdWString().c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr,
+                                    CREATE_ALWAYS, FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+    QVERIFY(last != INVALID_HANDLE_VALUE);
+
+    Store store;
+    Edge edge;
+    Runtime runtime(Edge::loader(), folder.path(), isEncrypted ? &store : nullptr);
+    runtime.requestEnvironment();
+    QVERIFY(runtime.hasEnvironment());
+    std::optional<HRESULT> made;
+    runtime.open(runtime.browser(), QString::fromWCharArray(Profile), ProfileKeeper::Purpose::Page, [&made](HRESULT result, ICoreWebView2Controller*) { made = result; });
+    QTest::qWait(700);
+    const int asked = edge.environment.calls(&ICoreWebView2Environment10::CreateCoreWebView2ControllerWithOptions);
+    CloseHandle(last);
+    QCOMPARE(asked, isEncrypted ? 0 : 1);
+    QTRY_COMPARE(made, S_OK);
+    QCOMPARE(edge.environment.calls(&ICoreWebView2Environment10::CreateCoreWebView2ControllerWithOptions), 1);
+    QVERIFY(state.open(QIODevice::ReadOnly));
+    QCOMPARE(state.readAll().contains("another"), !isEncrypted);
 #endif
 }
 

@@ -46,6 +46,9 @@
 #include <QFileInfo>
 #include <QHostAddress>
 #include <QImageReader>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QLineEdit>
 #include <QLoggingCategory>
 #include <QMouseEvent>
@@ -53,6 +56,7 @@
 #include <QPushButton>
 #include <QRandomGenerator>
 #include <QRegularExpression>
+#include <QScopeGuard>
 #include <QSslCertificate>
 #include <QSslConfiguration>
 #include <QSslKey>
@@ -112,6 +116,7 @@ constexpr int ThinkMs = 500;       ///< Somebody reads a question.
 constexpr int CopyMs = 500;        ///< For Edge to hand out the cookies of a profile.
 constexpr int PutAwayMs = 500;     ///< Until an app that sleeps is encrypted, and really ten minutes.
 [[maybe_unused]] constexpr std::chrono::seconds EncryptAll(20);
+[[maybe_unused]] constexpr int LastMomentsMs = 2000; ///< A real browser has them for less than one second.
 constexpr int EndedInTheMiddle = 77;
 constexpr int OnceMoreMs = RunMs - 45000;  ///< After this nothing more is tried with an app that has lost something.
 constexpr int LastLossMs = RunMs - 100000; ///< No round of losesNothing() begins after this. What follows a loss takes time.
@@ -750,6 +755,26 @@ quint64 startOf(qint64 pid)
 #endif
 }
 
+#ifdef Q_OS_WIN
+/** In the file that tells the next browser what to open by itself. It has the key of all cookies, so it is not written anew from what was read. */
+bool callLastUsed(const QString& path, const QString& profile)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadWrite)) { return false; }
+    QByteArray text = file.readAll();
+    const auto group = [&text]() { return QJsonDocument::fromJson(text).object().value("profile"_L1).toObject(); };
+    const QByteArray name = "\"last_used\":\"";
+    const QJsonValue old = group().value("last_used"_L1);
+    if (old.isString()) { text.replace(name + old.toString().toUtf8() + '"', name + profile.toUtf8() + '"'); }
+    else { text.replace("\"profile\":{", "\"profile\":{" + name + profile.toUtf8() + "\","); }
+    const qsizetype open = text.indexOf("\"last_active_profiles\":[");
+    if (open >= 0) { text.remove(text.indexOf('[', open) + 1, text.indexOf(']', open) - text.indexOf('[', open) - 1); }
+    const QJsonObject now = group();
+    return now.value("last_used"_L1).toString() == profile && now.value("last_active_profiles"_L1).toArray().isEmpty()
+        && file.resize(0) && file.seek(0) && file.write(text) == text.size() && file.flush();
+}
+#endif
+
 /** Its file, for a report. */
 QString programOf(qint64 pid)
 {
@@ -897,6 +922,7 @@ private:
     bool wasBeside(const QString& app, qsizetype since) const;
     QString forgetsWhatIsEncrypted();
     QString endsInTheMiddle();
+    QString waitsForTheLastBrowser();
     QString turnsItOffAndOn();
     QString countsNoClick();
     QString asksOnScreen();
@@ -2816,6 +2842,56 @@ QString SelfTest::endsInTheMiddle()
     return {};
 }
 
+/**
+ * In its last moments a browser takes no page any more, but the file that says that it is there is still its own. The next one starts all the same,
+ * waits for that file, and opens by itself the app that was used last. Here that one is encrypted. And here this test has the file, so that the last
+ * browser is there for certain, and for longer than a real one.
+ */
+QString SelfTest::waitsForTheLastBrowser()
+{
+#ifdef Q_OS_WIN
+    for (const QString& app : { m_a, m_b }) { if (const QString problem = signIn(app); !problem.isEmpty()) { return problem; } }
+    const QString browser = m_folder->filePath(u"data/profiles/EBWebView/"_s);
+    const QString name = QDir(browser).entryList({ u'*' + ProfileVault::folderOf(m_a) }, QDir::Dirs).value(0);
+    m_hub->selectService(m_b);
+    m_hub->setServiceEnabled(m_a, false);
+    if (!waitFor([&]() { return !m_hub->services().view(m_a); })) { return u"the page of the first app did not close"_s; }
+    if (const QString problem = endHub(); !problem.isEmpty()) { return problem; }
+    m_vault->end(EncryptAll);
+    if (name.isEmpty() || !isEncrypted(m_a)) { return u"the app is not encrypted"_s; }
+
+    // As Chromium opens it.
+    HANDLE lock = INVALID_HANDLE_VALUE;
+    const std::wstring file = QDir::toNativeSeparators(browser + u"lockfile"_s).toStdWString();
+    const auto isOurs = [&]()
+    {
+        lock = CreateFileW(file.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+        return lock != INVALID_HANDLE_VALUE;
+    };
+    if (!waitFor(isOurs)) { return u"the last browser did not end"_s; }
+    const auto release = qScopeGuard([&lock]() { if (lock != INVALID_HANDLE_VALUE) { CloseHandle(lock); } });
+    if (!callLastUsed(browser + u"Local State"_s, name)) { return u"it could not be written down which app was used last"_s; }
+
+    expect({ m_b });
+    if (const QString problem = openHub(); !problem.isEmpty()) { return problem; }
+    waitFor([]() { return false; }, LastMomentsMs);
+    CloseHandle(std::exchange(lock, INVALID_HANDLE_VALUE));
+    QElapsedTimer taken;
+    taken.start();
+    QStringList problems;
+    if (const QString problem = comesBack(m_b, true); !problem.isEmpty()) { problems.append(m_b + u": "_s + problem); }
+    print(u"      the first page had loaded %1 ms after the last browser was gone"_s.arg(taken.elapsed()));
+    expect({ m_a });
+    m_hub->setServiceEnabled(m_a, true);
+    m_hub->selectService(m_a);
+    if (const QString problem = comesBack(m_a, true); !problem.isEmpty()) { problems.append(m_a + u": "_s + problem); }
+    notePages();
+    return problems.join(u"; "_s);
+#else
+    return {};
+#endif
+}
+
 /** With all that the apps have: off as the program does it, with a new start, and on again from the settings. */
 QString SelfTest::turnsItOffAndOn()
 {
@@ -2973,6 +3049,7 @@ int SelfTest::run()
         {
             check(u"an app that is signed out while it is encrypted stays signed out"_s, &SelfTest::forgetsWhatIsEncrypted);
             check(u"the program is ended by force while it encrypts and decrypts, and every app is signed in"_s, &SelfTest::endsInTheMiddle);
+            check(u"started again while the last browser still ends, every app is signed in"_s, &SelfTest::waitsForTheLastBrowser);
         }
         if (m_isToEncrypt) { check(u"the encryption is turned off and on again, and every app is signed in"_s, &SelfTest::turnsItOffAndOn); }
         // Windows itself checks certificates there, so no package can lack a part of that.

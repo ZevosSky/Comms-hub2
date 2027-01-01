@@ -95,6 +95,7 @@ struct Said
     double born = 0;              ///< Another number for every page that is loaded.
     bool holds = false;           ///< It objects to being left, as with a form that is half filled in.
     bool clicked = false;         ///< Somebody clicked in it, or typed. Without that Edge lets it go however it objects.
+    int clicks = 0, keys = 0;     ///< Only the plain pages count them.
 };
 
 /** One request per connection, only on this computer. */
@@ -168,6 +169,30 @@ const tick = async () => {
 tick();
 </script>)html";
 
+    /** Nothing but one colour, "c". At "hang" it says so, as a page that holds, and then hears and draws nothing for four seconds. */
+    static constexpr char Plain[] = R"html(<!doctype html><meta charset="utf-8"><title>Plain</title>
+<script>
+"use strict";
+const asked = new URLSearchParams(location.search), name = asked.get("n");
+document.title = "Plain " + name;
+document.documentElement.style.background = "#" + asked.get("c");
+let clicks = 0, keys = 0;
+addEventListener("pointerdown", () => { ++clicks; });
+addEventListener("keydown", () => { ++keys; });
+const say = async holds => (await fetch("/say?" + new URLSearchParams({ n: name, holds, clicks, keys,
+  visible: document.visibilityState === "visible" ? 1 : 0, focus: document.hasFocus() ? 1 : 0 }), { cache: "no-store" })).text();
+const tick = async () => {
+  try {
+    if (await say(0) === "hang") {
+      await say(1);
+      for (const end = performance.now() + 4000; performance.now() < end;) { }
+    }
+  } catch { }
+  setTimeout(tick, 200);
+};
+tick();
+</script>)html";
+
     static std::string value(const std::string& query, const std::string& key)
     {
         const size_t at = query.find(key + "=");
@@ -200,6 +225,7 @@ tick();
                 const std::lock_guard lock(m_mutex);
                 if (!m_firstAsked) { m_firstAsked = GetTickCount64(); }
             }
+            else if (target.starts_with("GET /plain?")) { body = Plain; }
             else if (target.starts_with("GET /say?")) { body = hear(target.substr(9)); }
             const std::string answer = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: "
                 + std::to_string(body.size()) + "\r\n\r\n" + body;
@@ -216,7 +242,8 @@ tick();
         const std::lock_guard lock(m_mutex);
         const auto number = [&](const char* key) { return std::atoi(value(query, key).c_str()); };
         m_said[name] = { number("w"), number("h"), std::atof(value(query, "ratio").c_str()), number("iw"), number("ih"), number("visible") == 1, number("focus") == 1,
-                         GetTickCount64(), m_said[name].times + 1, std::atof(value(query, "born").c_str()), number("holds") == 1, number("clicked") == 1 };
+                         GetTickCount64(), m_said[name].times + 1, std::atof(value(query, "born").c_str()), number("holds") == 1, number("clicked") == 1,
+                         number("clicks"), number("keys") };
         return std::exchange(m_orders[name], {});
     }
 
@@ -674,6 +701,19 @@ HWND pageIn(HWND window)
     return found;
 }
 
+/** All of them that are shown, the one on top first. More than one while one gives way to another. */
+std::vector<HWND> pagesIn(HWND window)
+{
+    std::vector<HWND> found;
+    EnumChildWindows(window, [](HWND child, LPARAM to) -> BOOL
+    {
+        const bool isPage = classOf(child).starts_with("Chrome_WidgetWin_") && !classOf(GetParent(child)).starts_with("Chrome_WidgetWin_");
+        if (isPage && IsWindowVisible(child)) { reinterpret_cast<std::vector<HWND>*>(to)->push_back(child); }
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(&found));
+    return found;
+}
+
 // ---------------------------------------------------------------- hands
 
 void button(DWORD flag)
@@ -1067,7 +1107,8 @@ public:
     static const std::vector<Group>& groups()
     {
         static const std::vector<Group> All {
-            { "start", &Test::start }, { "first-pictures", &Test::firstPictures }, { "title-bar", &Test::titleBar }, { "modes", &Test::everyMode },
+            { "start", &Test::start }, { "first-pictures", &Test::firstPictures }, { "title-bar", &Test::titleBar }, { "flashes", &Test::flashes },
+            { "modes", &Test::everyMode },
             { "states", &Test::states }, { "maximised", &Test::maximised }, { "scales", &Test::everyScale }, { "film", &Test::film },
             { "leaving", &Test::leaving }, { "popout", &Test::popout }, { "dialog", &Test::dialog }, { "access", &Test::access },
             { "tray", &Test::toTray },
@@ -1536,7 +1577,7 @@ private:
             services += print(R"({"id":"%s","enabled":false},)", id);
         }
         const std::string text = "{\"version\":1,\"services\":[" + services
-            + print(R"({"id":"main","name":"Page main","url":"http://127.0.0.1:%d/page?n=main","icon":"builtin:globe","enabled":true}],)", m_pages.port())
+            + print(R"({"id":"main","name":"Page main","url":"http://127.0.0.1:%d/page?n=main","icon":"builtin:globe","enabled":true}%s],)", m_pages.port(), m_apps.c_str())
             + print(R"("settings":{"activeServiceId":"main","windowMode":"%s","closeToTray":true,"launchAtLogin":false,"startMinimized":false%s},)", mode, m_looks.c_str())
             + print(R"("mainWindow":{"x":%d,"y":%d,"width":%d,"height":%d,"maximized":%s}})", Saved.x, Saved.y, Saved.width, Saved.height, maximised ? "true" : "false");
         if (FILE* const file = _wfopen((m_profile + L"\\hub-config.json").c_str(), L"wb")) { fwrite(text.data(), 1, text.size(), file); fclose(file); }
@@ -1967,6 +2008,7 @@ private:
         Picture picture;                 ///< Empty: it was as the one before.
         COLORREF middle = 0;
         int black = 0;                   ///< How many of a hundred points of the window are.
+        int light = 0;                   ///< The same. In the dark look none is, also not while Windows lets `Behind` shine through.
     };
 
     /** From the moment on when the main window is there, as many pictures of it as Windows gives in a second and a half. */
@@ -2003,31 +2045,48 @@ private:
             {
                 const auto colour = moment.picture.at(place.left + widthOf(place) * (2 * (i % 10) + 1) / 20, place.top + heightOf(place) * (2 * (i / 10) + 1) / 20);
                 if (colour && GetRValue(*colour) < 60 && GetBValue(*colour) < 60 && GetGValue(*colour) < 150) { ++moment.black; }
+                if (colour && GetRValue(*colour) > 80 && GetBValue(*colour) > 80) { ++moment.light; }
             }
-            if (!all.empty() && moment.middle == all.back().middle && moment.black == all.back().black) { moment.picture = {}; }
+            if (!all.empty() && moment.middle == all.back().middle && moment.black == all.back().black && moment.light == all.back().light) { moment.picture = {}; }
             all.push_back(std::move(moment));
         }
         return all;
     }
 
-    /** Takes pictures while something makes the window appear, and says which colours came one after the other. */
-    void watchAppearing(const std::string& step, const std::function<void()>& appear, bool mayBeBlack)
+    /**
+     * Windows lets a window appear little by little, and what is behind shines through: a light window is never darker than this.
+     * It lies above all other windows. Below them the console of GitHub's machine was what shone through, and that is nearly black.
+     */
+    static std::unique_ptr<Stranger> layBehind()
     {
-        // Windows lets a window appear little by little, and what is behind shines through: a light window is never darker than this.
-        // It lies above all other windows. Below them the console of GitHub's machine was what shone through, and that is nearly black.
-        const Stranger behind(L"Behind", primary().rcWork, WS_EX_TOOLWINDOW, Behind);
+        auto behind = std::make_unique<Stranger>(L"Behind", primary().rcWork, WS_EX_TOOLWINDOW, Behind);
         for (const HWND above : { HWND_TOPMOST, HWND_NOTOPMOST })
         {
-            SetWindowPos(behind.handle(), above, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            SetWindowPos(behind->handle(), above, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
         }
         pause(500);
+        return behind;
+    }
+
+    /** The pictures of the window while something makes it appear. Empty: there are none, which has been reported then. */
+    std::vector<Moment> watched(const std::string& step, const std::function<void()>& appear)
+    {
+        const auto behind = layBehind();
         std::atomic<bool> over = false;
         std::vector<Moment> moments;
         std::thread eye([&] { moments = firstMoments(over); });
         appear();
         over = true;
         eye.join();
-        if (moments.empty()) { m_report.skip(step + ": no picture was taken"); return; }
+        if (moments.empty()) { m_report.skip(step + ": no picture was taken"); }
+        return moments;
+    }
+
+    /** Takes pictures while something makes the window appear, and says which colours came one after the other. */
+    void watchAppearing(const std::string& step, const std::function<void()>& appear, bool mayBeBlack)
+    {
+        const std::vector<Moment> moments = watched(step, appear);
+        if (moments.empty()) { return; }
         std::string colours;
         const Moment* worst = &moments.front();
         const Moment* told = nullptr;
@@ -2120,6 +2179,349 @@ private:
             if (m_fingers.invoke(main, other)) { checkTitleBar(then, !dark); }
             else { m_report.skip(then + ": there is no such word in the settings"); }
         }
+        m_looks.clear();
+        endSession();
+    }
+
+    // ------------------------------------------------------------ what flashes
+
+    static constexpr COLORREF PlainOne = RGB(0x10, 0x60, 0xa0), PlainTwo = RGB(0xa0, 0x30, 0x10); ///< Two pages. Nothing of ours has such a colour.
+
+    /** Of a place where a page lies, in percent. */
+    struct Glance
+    {
+        double ms = 0;                   ///< Since the click.
+        double one = 0, two = 0;         ///< How much of it the two pages have.
+        double white = 0;                ///< What is neither of them and nearly white,
+        double written = 0;              ///< or has another colour than most of what is neither: words and signs.
+        COLORREF most = 0;
+        double neither() const { return 100 - one - two; }
+    };
+
+    static bool isAbout(COLORREF a, COLORREF b, int apart)
+    {
+        return std::abs(GetRValue(a) - GetRValue(b)) <= apart && std::abs(GetGValue(a) - GetGValue(b)) <= apart
+            && std::abs(GetBValue(a) - GetBValue(b)) <= apart;
+    }
+
+    static Glance glanceAt(const Picture& picture)
+    {
+        Glance glance;
+        std::map<COLORREF, int> others;
+        int all = 0, one = 0, two = 0, white = 0, like = 0, rest = 0;
+        for (long y = picture.area.top + 1; y < picture.area.bottom; y += 3)
+        {
+            for (long x = picture.area.left + 1; x < picture.area.right; x += 3)
+            {
+                const COLORREF colour = picture.at(x, y).value_or(0);
+                ++all;
+                if (isAbout(colour, PlainOne, 16)) { ++one; }
+                else if (isAbout(colour, PlainTwo, 16)) { ++two; }
+                else
+                {
+                    ++others[colour];
+                    if (std::min({ GetRValue(colour), GetGValue(colour), GetBValue(colour) }) > 225) { ++white; }
+                }
+            }
+        }
+        if (all == 0) { return glance; }
+        const auto most = std::ranges::max_element(others, {}, &std::pair<const COLORREF, int>::second);
+        if (most != others.end()) { glance.most = most->first; }
+        for (const auto& [colour, times] : others) { (isAbout(colour, glance.most, 12) ? like : rest) += times; }
+        const auto percent = [all](int count) { return 100.0 * count / all; };
+        glance.one = percent(one);
+        glance.two = percent(two);
+        glance.white = percent(white);
+        glance.written = percent(rest);
+        return glance;
+    }
+
+    static double clockMs()
+    {
+        LARGE_INTEGER now, second;
+        QueryPerformanceFrequency(&second);
+        QueryPerformanceCounter(&now);
+        return static_cast<double>(now.QuadPart) * 1000.0 / static_cast<double>(second.QuadPart);
+    }
+
+    /** What one saw of a change between the two pages. */
+    struct Seam
+    {
+        int pictures = 0;
+        double apart = 0;                ///< The longest time between two of them: nothing here is more exact than that.
+        double there = -1;               ///< After how long the new page was there, and nothing else. -1: never.
+        double neither = 0, white = 0, written = 0; ///< For how long there was something else, in milliseconds.
+        std::string colours;             ///< What it was.
+    };
+
+    /** As many pictures of a part of the screen as Windows gives, while `act` changes the page and for `length` after that. `act` returns the time of its click. */
+    Seam filmChange(const std::string& step, const RECT& area, bool toTwo, int length, const std::function<double()>& act)
+    {
+        std::atomic<bool> over = false;
+        std::vector<Glance> glances;
+        std::vector<std::pair<double, Picture>> kept;
+        std::thread eye([&]
+        {
+            while (!over)
+            {
+                const double at = clockMs();
+                Picture picture = photograph(area);
+                glances.push_back(glanceAt(picture));
+                glances.back().ms = at;
+                const bool isNew = glances.size() == 1 || !isAbout(glances.back().most, glances[glances.size() - 2].most, 12);
+                if (glances.back().neither() > 1 && isNew && kept.size() < 4) { kept.emplace_back(at, std::move(picture)); }
+            }
+        });
+        pause(60);                                          // What lies there before the change is known then.
+        const double clicked = act();
+        pause(length);
+        over = true;
+        eye.join();
+        Seam seam;
+        seam.pictures = static_cast<int>(glances.size());
+        for (size_t i = 0; i < glances.size(); ++i)
+        {
+            Glance& now = glances[i];
+            now.ms -= clicked;
+            const double lasts = i + 1 < glances.size() ? glances[i + 1].ms - clicked - now.ms : 0;
+            seam.apart = std::max(seam.apart, lasts);
+            const bool isThere = (toTwo ? now.two : now.one) > 99;
+            if (!isThere) { seam.there = -1; }
+            else if (seam.there < 0) { seam.there = now.ms; }
+            if (now.neither() <= 1) { continue; }
+            seam.neither += lasts;
+            if (now.white > 1) { seam.white += lasts; }
+            if (now.written > 0.05) { seam.written += lasts; }
+            const Glance before = i > 0 ? glances[i - 1] : Glance { .one = 100 };
+            const bool goesOn = before.neither() > 1 && isAbout(before.most, now.most, 12) && (before.written > 0.05) == (now.written > 0.05);
+            if (goesOn || seam.colours.size() > 400) { continue; }
+            seam.colours += print("; after %.0f ms ", now.ms) + hex(now.most) + print(" on %.0f %%", now.neither()) + (now.written > 0.05 ? ", with words or signs" : "");
+        }
+        for (const auto& [at, picture] : kept)
+        {
+            save(picture, m_report.folder() + wide(print("\\%02d-", m_step) + step + print("-after-%04.0f-ms.png", std::max(0.0, at - clicked))));
+        }
+        if (!kept.empty())
+        {
+            m_report.show(step + print(", what is no page, after %.0f ms", kept.front().first - clicked), kept.front().second, Album::Why::Chosen);
+        }
+        m_report.note(print("    %s: %d pictures, at most %.0f ms apart. The new page ", step.c_str(), seam.pictures, seam.apart)
+                      + (seam.there < 0 ? std::string("never came") : print("was there after %.0f ms", seam.there))
+                      + (seam.neither > 0 ? print(". Neither page for %.0f ms", seam.neither) + seam.colours : std::string(", and nothing else was seen")));
+        return seam;
+    }
+
+    /** The button of an app in the rail or in the strip, also of one that was never opened. */
+    std::optional<POINT> tileOf(const std::wstring& app)
+    {
+        const auto strip = m_program->window(Kind::Strip);
+        const HWND holder = strip ? strip->handle : mainWindow();
+        std::optional<RECT> place;
+        until([&]
+        {
+            place = m_fingers.find(holder, app.c_str());
+            if (!place) { place = m_fingers.find(holder, (app + L": not opened yet, no alerts").c_str()); }
+            return place.has_value();
+        }, 8000);
+        if (place) { return POINT { (place->left + place->right) / 2, (place->top + place->bottom) / 2 }; }
+        check(false, m_mode + ": there is a button for " + narrow(app), m_fingers.names(holder));
+        return {};
+    }
+
+    static double clickAt(POINT p)
+    {
+        click(p.x, p.y);
+        return clockMs();
+    }
+    /** At once, and nothing waits for the pointer to come to rest. */
+    static double clickNow(POINT p)
+    {
+        SetCursorPos(p.x, p.y);
+        button(MOUSEEVENTF_LEFTDOWN);
+        button(MOUSEEVENTF_LEFTUP);
+        return clockMs();
+    }
+
+    /** What lies where the page is while one open app takes the place of another, in the window or in the dock. */
+    void changes(const std::string& where)
+    {
+        const Kind kind = m_mode == Full ? Kind::Main : Kind::Bubble;
+        const auto one = tileOf(L"Plain one"), two = tileOf(L"Plain two");
+        if (!one || !two) { return; }
+        const auto opens = [&](POINT tile, const char* page)
+        {
+            click(tile.x, tile.y);
+            const auto isSeen = [&] { const Said said = m_pages.last(page); return said.visible && said.times > 2; };
+            if (!comes(where + ": the page " + page + " opens", isSeen)) { return false; }
+            pause(1500);                                    // Its words have gone, and the tip of the button with them.
+            return true;
+        };
+        if (!opens(*one, "one") || !opens(*two, "two")) { return; }
+        const auto holder = m_program->window(kind);
+        const std::vector<HWND> shown = holder ? pagesIn(holder->handle) : std::vector<HWND>();
+        if (!check(shown.size() == 1, where + ": one page is shown", print("%zu are", shown.size()))) { return; }
+        std::string drawn;
+        EnumChildWindows(shown.front(), [](HWND child, LPARAM to) -> BOOL
+        {
+            *reinterpret_cast<std::string*>(to) += " " + classOf(child) + (IsWindowVisible(child) ? "" : " (hidden)");
+            return TRUE;
+        }, reinterpret_cast<LPARAM>(&drawn));
+        m_report.note("    " + where + ": the page's own windows are" + drawn);
+        // Without the edges: the tip of a button may lie over them.
+        RECT area = placeOf(shown.front());
+        InflateRect(&area, -widthOf(area) / 5, 0);
+
+        std::string times, came;
+        int clean = 0;
+        double white = 0, written = 0, soonest = -1;
+        constexpr int Changes = 6;
+        for (int i = 1; i <= Changes; ++i)
+        {
+            const bool toTwo = i % 2 == 0;
+            const Seam seam = filmChange(print("%s-%d", where.c_str(), i), area, toTwo, 900, [&] { return clickAt(toTwo ? *two : *one); });
+            times += print("%s%.0f", i == 1 ? "" : ", ", seam.neither);
+            if (seam.neither <= 0) { ++clean; }
+            white += seam.white;
+            written += seam.written;
+            came += (i == 1 ? "" : ", ") + (seam.there < 0 ? std::string("never") : print("%.0f", seam.there));
+            if (seam.there >= 0 && (soonest < 0 || seam.there < soonest)) { soonest = seam.there; }
+        }
+        m_report.decides(where + print(": of %d changes between two open pages %d showed nothing but the two. Something else was there, in order: ", Changes, clean) + times
+                         + print(" ms. Of that it was white for %.0f ms, and had words or signs for %.0f ms", white, written)
+                         + ". The new page was there, and nothing else, after " + came + print(" ms, at best %.0f", soonest));
+
+        // Nobody waits until the last page is there.
+        const Seam quick = filmChange(where + "-quick", area, false, 1200, [&]
+        {
+            double last = 0;
+            for (int i = 1; i <= 5; ++i) { last = clickNow(i % 2 ? *one : *two); pause(70); }
+            return last;
+        });
+        m_report.decides(where + print(": five changes, one every 70 ms. Neither page for %.0f ms, white for %.0f, words or signs for %.0f",
+                                       quick.neither, quick.white, quick.written) + quick.colours);
+
+        // A page that is busy with itself draws nothing when it is shown again.
+        m_pages.order("two", "hang");
+        if (until([&] { return m_pages.last("two").holds; }, 10000))
+        {
+            const Seam hangs = filmChange(where + "-hangs", area, true, 1500, [&] { return clickAt(*two); });
+            m_report.decides(where + print(": a page that hangs is shown. Neither page for %.0f ms, white for %.0f, words or signs for %.0f",
+                                           hangs.neither, hangs.white, hangs.written) + hangs.colours);
+            until([&] { return !m_pages.last("two").holds; }, 10000);
+        }
+        else
+        {
+            m_report.skip(where + ": a page that hangs, it never did");
+            click(two->x, two->y);
+            pause(1000);
+        }
+        hands(where, *one, area);
+        if (kind == Kind::Main) { outOfTheTray(where); }
+        else { unfolds(where, area); }
+    }
+
+    /** Page two is open. Whoever clicks and types at the moment when page one comes means page one. */
+    void hands(const std::string& where, POINT one, const RECT& area)
+    {
+        const auto holder = m_program->window(m_mode == Full ? Kind::Main : Kind::Bubble);
+        const auto shown = holder ? pagesIn(holder->handle) : std::vector<HWND>();
+        if (!check(!shown.empty(), where + ": a page is shown")) { return; }
+        const POINT middle { (area.left + area.right) / 2, (area.top + area.bottom) / 2 };
+        click(middle.x, middle.y);                          // The keyboard is the old page's.
+        pause(600);
+        const Said oldBefore = m_pages.last("two"), newBefore = m_pages.last("one");
+        click(one.x, one.y);
+        const double from = clockMs();
+        const auto isThere = [&]
+        {
+            const auto now = pagesIn(holder->handle);
+            return std::ranges::any_of(now, [&](HWND page) { return page != shown.front(); });
+        };
+        while (!isThere() && clockMs() - from < 3000) { Sleep(1); }
+        const double came = clockMs() - from;
+        clickNow(middle);
+        press({ 'A' });
+        pause(300);
+        press({ 'A' });                                     // Edge may need a moment to take the keyboard. It must not take long.
+        pause(1500);
+        const ULONGLONG then = GetTickCount64();
+        const bool both = until([&] { return m_pages.last("one").when > then && m_pages.last("two").when > then; }, 15000);
+        const Said oldAfter = m_pages.last("two"), newAfter = m_pages.last("one");
+        m_report.decides(where + print(": a click and a key %.0f ms after the click on the other app, as soon as its page is shown, and a second key 0.3 s later. "
+                                       "The new page got %d clicks and %d keys, the old one %d and %d", came,
+                                       newAfter.clicks - newBefore.clicks, newAfter.keys - newBefore.keys, oldAfter.clicks - oldBefore.clicks, oldAfter.keys - oldBefore.keys)
+                         + (both ? "" : ". One of them has said nothing since"));
+    }
+
+    /** Windows forgets what was in a window that is hidden, and the dock's page is hidden each time it is folded. Page one is open. */
+    void unfolds(const std::string& where, const RECT& area)
+    {
+        if (!fold()) { return; }
+        const auto trigger = m_program->window(Kind::Trigger);
+        if (!check(trigger.has_value(), where + ": there is a handle to click")) { return; }
+        const auto behind = layBehind();
+        const POINT handle { (trigger->frame.left + trigger->frame.right) / 2, (trigger->frame.top + trigger->frame.bottom) / 2 };
+        const Seam opens = filmChange(where + "-unfolds", area, false, 1500, [&] { return clickAt(handle); });
+        m_report.decides(where + print(": folded and opened again. Where the page belongs it was white for %.0f ms. Besides the page there was", opens.white) + opens.colours);
+    }
+
+    /** The same for the main window. */
+    void outOfTheTray(const std::string& where)
+    {
+        const HWND main = mainWindow();
+        PostMessageW(main, WM_CLOSE, 0, 0);
+        if (!comes(where + ": the window goes to the tray", [&] { return !IsWindowVisible(main); })) { return; }
+        darkAppearing(where + "-tray", [&] { m_program->startAgain(); m_program->waitFor(Kind::Main); pause(1600); });
+    }
+
+    void darkStart(const std::string& step, const char* mode)
+    {
+        endSession();
+        darkAppearing(step, [&] { begin(mode, mode == std::string(Full) ? plain() : open(), step); });
+    }
+
+    /** The window appears in the dark look, where nothing of it is light. */
+    void darkAppearing(const std::string& step, const std::function<void()>& appear)
+    {
+        const std::vector<Moment> moments = watched(step, appear);
+        if (moments.empty()) { return; }
+        constexpr int Many = 10;                            // Of a hundred points. Words have fewer.
+        double light = 0;
+        const Moment* worst = &moments.front();
+        std::string when;
+        for (size_t i = 0; i < moments.size(); ++i)
+        {
+            const Moment& now = moments[i];
+            if (now.light > worst->light && !now.picture.pixels.empty()) { worst = &now; }
+            if (now.light < Many) { continue; }
+            light += i + 1 < moments.size() ? moments[i + 1].ms - now.ms : 0;
+            if (when.size() > 300 || (i > 0 && moments[i - 1].light == now.light)) { continue; }
+            when += print("; after %.0f ms %d %% of it, the middle ", now.ms, now.light) + hex(now.middle);
+        }
+        m_report.decides(step + print(": %zu pictures in %.0f ms. The window was light for %.0f ms", moments.size(), moments.back().ms, light) + when);
+        if (worst->light >= Many) { m_report.show(step + print(", the lightest picture, after %.0f ms", worst->ms), worst->picture, Album::Why::Chosen); }
+    }
+
+    /** What nobody is meant to see: an old notice or white between two pages, and a window that is white before it is dark, at a start or later. */
+    void flashes()
+    {
+        if (m_wine) { m_report.skip("flashes: Wine shows windows in its own way"); return; }
+        endSession();
+        const auto app = [&](const char* name, COLORREF c)
+        {
+            return print(R"(,{"id":"%s","name":"Plain %s","url":"http://127.0.0.1:%d/plain?n=%s&c=%02x%02x%02x","icon":"builtin:globe","enabled":true})",
+                         name, name, m_pages.port(), name, GetRValue(c), GetGValue(c), GetBValue(c));
+        };
+        m_looks = R"(,"appearance":"dark")";
+        m_apps = app("one", PlainOne) + app("two", PlainTwo);
+        if (session(Full)) { changes("flashes-window"); }
+        endSession();
+        darkStart("flashes-start-dock", Dock);
+        if (m_program) { changes("flashes-dock"); }
+        m_apps.clear();
+        darkStart("flashes-start-own-title-bar", Full);
+        m_looks += R"(,"systemTitleBar":true)";
+        for (int round = 1; round <= 3; ++round) { darkStart(print("flashes-start-system-title-bar-%d", round), Full); }
         m_looks.clear();
         endSession();
     }
@@ -3183,6 +3585,7 @@ private:
     std::unique_ptr<Program> m_program;
     std::string m_mode;                ///< Of the running program: Full or Dock.
     std::string m_looks;               ///< More settings for the programs that are started next.
+    std::string m_apps;                ///< And more apps, each after a comma.
     RECT m_place {};                   ///< Of the main window when the group began.
     bool m_displays = false, m_wine = false;
     bool m_wineDraws = true;           ///< Until the mode changes or a foreign window comes, Wine's pictures are right.

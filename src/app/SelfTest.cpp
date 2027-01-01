@@ -2502,8 +2502,9 @@ QString SelfTest::leavesUnseen()
     if (WebView* const view = m_hub->services().view(m_a)) { view->reload(false); }
     if (!hear(m_a, u"loaded"_s, StillMs))
     {
+        const QString silence = silenceOf(m_a);
         replacePage(m_a);
-        return u"the page stands still when it is reloaded"_s;
+        return u"the page stands still when it is reloaded, it gives "_s + silence;
     }
 
     // By itself it may go or stay, but it has to go on. Until the next page has come the old one is still there, on a busy PC for seconds, and
@@ -2517,8 +2518,9 @@ QString SelfTest::leavesUnseen()
     const bool goesOn = goes ? hear(m_a, u"loaded"_s).has_value() : ask(m_a, "ping", u"ping"_s, StillMs) || hear(m_a, u"loaded"_s, 0);
     if (!goesOn)
     {
+        const QString silence = silenceOf(m_a);
         replacePage(m_a);
-        return u"the page stands still when it wants to leave"_s;
+        return (goes ? u"the page has left, and the next one gives "_s : u"the page stands still when it wants to leave, it gives "_s) + silence;
     }
     if constexpr (OnWindows) { print(u"      nobody clicked, so Edge never asked \"Leave this page?\"; only the desktop test tries that"_s); }
     if (goes) { return {}; }

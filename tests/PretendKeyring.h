@@ -114,6 +114,8 @@ public:
         QDBusConnection bus(m_name);
         bus.unregisterObject("/org/freedesktop/secrets", QDBusConnection::UnregisterTree);
         bus.unregisterObject("/ksecretd");
+        // The bus hears of the end below only when Qt's own thread comes to it, and until then nobody else gets the names.
+        for (const char* name : { "org.freedesktop.secrets", "org.gnome.keyring", "org.kde.secretservicecompat" }) { bus.unregisterService(name); }
         QDBusConnection::disconnectFromBus(m_name);
         m_name.clear();
         if (forgetsWhenItEnds) { items.clear(); }

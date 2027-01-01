@@ -128,6 +128,9 @@ public:
         const SecretText now = secretFrom(before);
         return (passphrase.isEmpty() ? keeper.useThisComputer(now) : keeper.usePassphrase(secretFrom(passphrase), now)) == VaultChange::Done;
     }
+    /** Where the key is once the first or the second start with a keyring has come to its end. Who stops the program earlier finds the key where it
+     *  was, and the next start begins again. */
+    static KeyPlace keyAfter(int start) { return start == 0 ? KeyPlace::KeyFileOnTrial : KeyPlace::GnomeKeyring; }
     QStringList putAside() const { return QDir(data()).entryList({ u"vault-aside-*"_s }, QDir::Dirs); }
     void stop()
     {
@@ -874,7 +877,8 @@ private slots:
                 computer.start();
                 computer.vault->takeOver({});
                 QTRY_VERIFY(computer.vault->state().waiting.isEmpty());
-                QTRY_COMPARE(keyring.items.size(), 1);
+                QTRY_COMPARE(computer.vault->state().key.place, Computer::keyAfter(start));
+                QCOMPARE(keyring.items.size(), 1);
                 computer.stop();
                 keyring.restart();
             }
@@ -904,7 +908,8 @@ private slots:
                 computer.start();
                 computer.vault->takeOver({});
                 QTRY_VERIFY(computer.vault->state().waiting.isEmpty());
-                QTRY_COMPARE(keyring.items.size(), 1);
+                QTRY_COMPARE(computer.vault->state().key.place, Computer::keyAfter(start));
+                QCOMPARE(keyring.items.size(), 1);
                 computer.stop();
                 keyring.restart();
             }
@@ -931,7 +936,7 @@ private slots:
         for (int start = 0; start < 2; ++start)
         {
             put(computer.start().root() + u"/mail/data/Cookies"_s, "signed in");
-            QTRY_VERIFY(keyring.calls.contains(u"SearchItems"_s) || start == 0);
+            QTRY_COMPARE(computer.vault->state().key.place, Computer::keyAfter(start));
             computer.stop();
             keyring.restart();
         }

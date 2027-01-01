@@ -347,9 +347,9 @@ Its limits:
   it. Logging out and shutting down do not ask, except perhaps on KDE Plasma with Wayland, which may close the window like you
   would.
 - **A page that did not load** is tried again by itself: soon when there is no connection, otherwise every ten minutes, and
-  within seconds when the network is back or the PC wakes up. One that the site has refused is tried only then, or when you open the
-  app again or press "Try again now". After that button you see what the site itself shows. A page that hangs is replaced when you
-  press Reload or Home.
+  within seconds when the network is back or the PC wakes up. If the site has refused the page an app opens with, it is not tried every
+  ten minutes, but only then, or when you open the app again or press "Try again now". After that button you see what the site itself
+  shows, if it has sent anything at all. A page that hangs is replaced when you press Reload or Home.
 - **Reload** asks first when the page came from a form, such as an order or a payment, because that would be sent again. A
   form that got no answer is not sent again by Reload, and the app never sends one again by itself. (On Windows "Refresh" in
   the right-click menu is Edge's own.)
@@ -363,7 +363,8 @@ Its limits:
   the front, which has not been tried with the real one yet. It finds one that was installed for all users on Windows, and one from
   a package or Flathub on Linux. Any other, such as an AppImage or one for a single user on Windows, counts as not installed.
 - **Numbers on the icons.** What is unread, if the title of the page says it, as with Gmail, Discord and Teams. Slack's does not, and
-  the number in Messenger's has Facebook's own notifications in it. So these two show how many alerts are new since you last looked.
+  the number in Messenger's has Facebook's own notifications in it. So these two show how many alerts are new since you last looked, and
+  so do some mail services, such as Outlook and iCloud. The panel then says "only new alerts".
   From Messenger perhaps none comes: as makers of similar programs found, its page sends alerts only when it is installed as an app
   of its own. So leave the alerts of your phone on.
 - **Tray.** On Windows the icon is by the clock, as a rule behind the arrow there, and "Quit Comms Hub" is in its menu. The X of the
@@ -648,8 +649,8 @@ that nobody sees draw nothing (see Pace); and where there is no graphics card, n
   sharing, holds an unsent message or something unsaved, there is no "Sleep", but the reason stands in its place.
 - A sleeping app cannot send you alerts, and Calendar's reminders wait too: set it to "Stay awake for alerts" if you rely
   on them. For Gmail there is something in between, see below. An app that stays awake tells you once when it has been
-  signed out for two minutes or did not load three times in a row. One that is signed out has no alerts to send: it sleeps
-  even with "Stay awake for alerts", and says so.
+  signed out for two minutes or did not load three times in a row, and at once when the site has refused it. One that is
+  signed out has no alerts to send: it sleeps even with "Stay awake for alerts", and says so.
   The first time an app with pop-up alerts falls asleep by itself, a line at the top of the window says so, with a button that
   keeps it awake: once for each app, when you are in the window, and at most one an hour.
 - An app behind a separate sign-in, such as a company's, starts over once after it has been idle. Only then does Comms Hub

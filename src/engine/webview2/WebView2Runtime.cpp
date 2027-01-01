@@ -261,7 +261,7 @@ Runtime::Runtime(LoaderApi loader, QString userDataFolder, ProfileStore* store, 
         .cipher = memoryCipher(),
         .marksFile = QDir(m_userDataFolder).filePath(u"profiles-opened.txt"_s),
         .store = m_store,
-        .isLastGone = [this] { return isLastGone(); } });
+        .last = [this] { return lastBrowser(); } });
 }
 
 void Runtime::keepWith(ProfileStore& store)
@@ -302,18 +302,21 @@ void Runtime::askForEnvironment()
     if (FAILED(started) && m_starting) { refused(started); }
 }
 
-/** Whether no browser is there. The next one opens nothing by itself then. */
-bool Runtime::isLastGone() const
+LastBrowser Runtime::lastBrowser() const
 {
-    if (isBrowserIn(m_userDataFolder)) { return false; }
-    forgetLastOpened(m_userDataFolder);
-    return true;
+    if (isBrowserIn(m_userDataFolder)) { return LastBrowser::There; }
+    return forgetLastOpened(m_userDataFolder) ? LastBrowser::Gone : LastBrowser::Listed;
 }
 
 void Runtime::beforeABrowserStarts() const
 {
     static const QLoggingCategory signIns("hub.signins", QtInfoMsg);
-    if (!isLastGone()) { qCDebug(signIns) << "There is a browser already, so what it had open is not forgotten yet"; }
+    switch (lastBrowser())
+    {
+    case LastBrowser::Gone: break;
+    case LastBrowser::There: qCDebug(signIns) << "There is a browser already, so what it had open is not forgotten yet"; break;
+    case LastBrowser::Listed: qCWarning(signIns) << "A browser that starts now may open by itself what the last one had open"; break;
+    }
 }
 
 void Runtime::refused(HRESULT result)

@@ -127,7 +127,8 @@ struct Edge
     int looksAtOurs = 0;
     QJsonArray elsewhere;                                   ///< In the default profile, which is nobody's here.
     int marksSet = 0;
-    qint64 lastUntil = 0;                                   ///< The browser of the last start is there.
+    qint64 lastUntil = 0;                                   ///< The browser of the last start is there,
+    qint64 listedUntil = 0;                                 ///< and then somebody has the file with its list.
     int looksAtLast = 0;
     QList<qint64> askedAt;                                  ///< For a page.
 
@@ -138,7 +139,11 @@ struct Edge
                  .look = [this](const QString& profile) { return look(profile); },
                  .cipher = { scramble, scramble },
                  .marksFile = marks,
-                 .isLastGone = [this] { ++looksAtLast; return now >= lastUntil; } };
+                 .last = [this]
+                 {
+                     ++looksAtLast;
+                     return now < lastUntil ? LastBrowser::There : now < listedUntil ? LastBrowser::Listed : LastBrowser::Gone;
+                 } };
     }
 
     static bool scramble(void* memory, std::size_t bytes)
@@ -524,6 +529,7 @@ private slots:
     void theNextEdgeForgetsBoth();
     void whatIsNotUnderstoodStaysAsItIs_data();
     void whatIsNotUnderstoodStaysAsItIs();
+    void whatCannotBeReadIsNotForgotten();
 
     void whoSignsInAnewIsNotDeleted_data();
     void whoSignsInAnewIsNotDeleted();
@@ -794,12 +800,20 @@ void TestSignIn::theFirstPageWaitsForTheLastBrowser_data()
     QTest::addColumn<bool>("isEncrypted");
     QTest::addColumn<int>("fileMs");
     QTest::addColumn<int>("lastMs");
+    QTest::addColumn<int>("listMs");
     QTest::addColumn<int>("expected");
-    QTest::newRow("it has gone") << true << 0 << 0 << 0;
-    QTest::newRow("it still has the file") << true << 400 << 700 << 700;
-    QTest::newRow("it has given the file back") << true << 0 << 700 << 700;
-    QTest::newRow("somebody else has the file") << true << 700 << 0 << 700;
-    QTest::newRow("nothing is encrypted") << false << 0 << 700 << 0;
+    constexpr int Gate = static_cast<int>(ProfileKeeper::GateMs);
+    constexpr int List = static_cast<int>(ProfileKeeper::ListMs);
+    QTest::newRow("it has gone") << true << 0 << 0 << 0 << 0;
+    QTest::newRow("it still has the file") << true << 400 << 700 << 0 << 700;
+    QTest::newRow("it has given the file back") << true << 0 << 700 << 0 << 700;
+    QTest::newRow("somebody else has the file") << true << 700 << 0 << 0 << 700;
+    QTest::newRow("somebody has its list") << true << 0 << 0 << 700 << 700;
+    QTest::newRow("it has gone, and then somebody has its list") << true << 0 << 700 << 1'200 << 1'200;
+    QTest::newRow("its list stays") << true << 0 << 700 << 600'000 << 700 + List;
+    QTest::newRow("its list stays, and somebody else has the file") << true << List + 900 << 0 << 600'000 << List + 900;
+    QTest::newRow("it ends at the last moment, and then somebody has its list") << true << 0 << Gate - 50 << Gate + 1'500 << Gate + 1'500;
+    QTest::newRow("nothing is encrypted") << false << 0 << 700 << 1'200 << 0;
 }
 
 /** A browser that comes while the last one ends makes an encrypted profile anew, if that was used last. */
@@ -808,18 +822,21 @@ void TestSignIn::theFirstPageWaitsForTheLastBrowser()
     QFETCH(const bool, isEncrypted);
     QFETCH(const int, fileMs);
     QFETCH(const int, lastMs);
+    QFETCH(const int, listMs);
     QFETCH(const int, expected);
     Fixture test;
     SimpleStore store(test.edge);
     if (isEncrypted) { test.keeper->keepWith(store); }
     test.edge.stores[Fixture::Name].heldUntil = fileMs;
     test.edge.lastUntil = lastMs;
+    test.edge.listedUntil = listMs;
     const quint64 first = test.open();
-    test.edge.run(5'000);
+    test.edge.run(15'000);
     QCOMPARE(test.edge.askedAt.size(), 1);
     QCOMPARE_GE(test.edge.askedAt.constLast(), expected);
-    QCOMPARE_LE(test.edge.askedAt.constLast(), expected + 40);
+    QCOMPARE_LE(test.edge.askedAt.constLast(), expected + (expected < 1'000 ? 100 : 250));
     QVERIFY(test.isSignedIn());
+    test.edge.listedUntil = 0;
 
     // Now it is our own that is there, and nobody looks. Nor for the second of two that are asked for at once.
     test.edge.lastUntil = test.edge.now + 600'000;
@@ -1709,12 +1726,14 @@ void TestSignIn::theNextEdgeOpensNothingByItself()
 
     QTemporaryDir folder;
     const QString name = folder.filePath(u"EBWebView/Local State"_s);
-    forgetLastOpened(folder.path());                        // There is none before the first start.
+    QVERIFY(forgetLastOpened(folder.path()));               // There is none before the first start.
     QVERIFY(!QFile::exists(name) && QDir().mkpath(folder.filePath(u"EBWebView"_s)));
     const auto write = [&name](const QByteArray& text) { QFile file(name); return file.open(QIODevice::WriteOnly) && file.write(text) == text.size(); };
     const auto read = [&name] { QFile file(name); return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray("none"); };
     QVERIFY(write(before));
-    forgetLastOpened(folder.path());
+    QVERIFY(forgetLastOpened(folder.path()));
+    QCOMPARE(read(), after);
+    QVERIFY(forgetLastOpened(folder.path()));               // It is empty now, and nobody has to wait for that.
     QCOMPARE(read(), after);
     QCOMPARE(QDir(folder.filePath(u"EBWebView"_s)).entryList(QDir::Files), QStringList { u"Local State"_s });
 }
@@ -1742,6 +1761,23 @@ void TestSignIn::whatIsNotUnderstoodStaysAsItIs()
 {
     QFETCH(const QByteArray, text);
     QCOMPARE(withoutLastOpened(text), std::nullopt);
+
+    // And nobody waits for it, because it would not change.
+    QTemporaryDir folder;
+    QFile file(folder.filePath(u"EBWebView/Local State"_s));
+    QVERIFY(QDir().mkpath(folder.filePath(u"EBWebView"_s)) && file.open(QIODevice::WriteOnly) && file.write(text) == text.size());
+    file.close();
+    QVERIFY(forgetLastOpened(folder.path()));
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    QCOMPARE(file.readAll(), text);
+}
+
+/** What keeps it from being read does not matter. Here it is a folder. Who has the file of a real one is in tst_engine_edge. */
+void TestSignIn::whatCannotBeReadIsNotForgotten()
+{
+    QTemporaryDir folder;
+    QVERIFY(QDir().mkpath(folder.filePath(u"EBWebView/Local State"_s)));
+    QVERIFY(!forgetLastOpened(folder.path()));
 }
 
 void TestSignIn::whoSignsInAnewIsNotDeleted_data()

@@ -147,7 +147,7 @@ private:
     /** Fails instead of falling back to Edge's default profile, which every app would then share. */
     HRESULT createController(Browser& browser, const QString& profile, ICoreWebView2CreateCoreWebView2ControllerCompletedHandler* completed);
     void askForEnvironment();
-    bool isLastGone() const;
+    LastBrowser lastBrowser() const;
     void beforeABrowserStarts() const;
     void onEnvironment(HRESULT result, ICoreWebView2Environment* environment);
     void onNewVersion(Browser& browser);

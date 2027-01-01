@@ -448,6 +448,19 @@ struct Opened
     QStringList failures;
 };
 
+/** Every profile is there as soon as somebody asks. */
+struct Store final : ProfileStore
+{
+    void run(Task, const QString&, Answer answer) override { QTimer::singleShot(0, qApp, [answer = std::move(answer)] { answer({}); }); }
+    void stop(const QString&) override {}
+    bool canGoBack(const QString&) const override { return false; }
+    void proved(const QString&) override {}
+    QStringList inTheClear() const override { return {}; }
+    void found(const QString&, const QString&) override {}
+    int putAwayAfterMs() const override { return 600'000; }
+    int settleAfterMs() const override { return 600'000; }
+};
+
 constexpr auto New = COREWEBVIEW2_NAVIGATION_KIND_NEW_DOCUMENT;
 constexpr auto Again = COREWEBVIEW2_NAVIGATION_KIND_RELOAD;
 
@@ -473,6 +486,8 @@ private slots:
     void aNewBrowserOpensNothingByItself();
     void nobodyAsksForAPageWhileTheLastBrowserEnds_data();
     void nobodyAsksForAPageWhileTheLastBrowserEnds();
+    void theFirstPageWaitsUntilTheListIsEmpty_data();
+    void theFirstPageWaitsUntilTheListIsEmpty();
     void aTakenFolderIsWaitedFor_data();
     void aTakenFolderIsWaitedFor();
     void nobodyDeletesInATakenFolder();
@@ -813,17 +828,6 @@ void TestEdge::nobodyAsksForAPageWhileTheLastBrowserEnds_data()
 void TestEdge::nobodyAsksForAPageWhileTheLastBrowserEnds()
 {
 #ifdef Q_OS_WIN
-    struct Store final : ProfileStore
-    {
-        void run(Task, const QString&, Answer answer) override { QTimer::singleShot(0, qApp, [answer = std::move(answer)] { answer({}); }); }
-        void stop(const QString&) override {}
-        bool canGoBack(const QString&) const override { return false; }
-        void proved(const QString&) override {}
-        QStringList inTheClear() const override { return {}; }
-        void found(const QString&, const QString&) override {}
-        int putAwayAfterMs() const override { return 600'000; }
-        int settleAfterMs() const override { return 600'000; }
-    };
     QFETCH(const bool, isEncrypted);
     QTemporaryDir folder;
     const QString inside = folder.filePath(u"EBWebView/"_s);
@@ -851,6 +855,53 @@ void TestEdge::nobodyAsksForAPageWhileTheLastBrowserEnds()
     QCOMPARE(edge.environment.calls(&ICoreWebView2Environment10::CreateCoreWebView2ControllerWithOptions), 1);
     QVERIFY(state.open(QIODevice::ReadOnly));
     QCOMPARE(state.readAll().contains("another"), !isEncrypted);
+#endif
+}
+
+void TestEdge::theFirstPageWaitsUntilTheListIsEmpty_data()
+{
+#ifdef Q_OS_WIN
+    QTest::addColumn<DWORD>("share");
+    QTest::addColumn<bool>("isGivenBack");
+    QTest::newRow("it can be read") << DWORD { FILE_SHARE_READ } << true;
+    QTest::newRow("it cannot be read") << DWORD { 0 } << true;
+    QTest::newRow("it is never given back") << DWORD { FILE_SHARE_READ } << false;
+#endif
+}
+
+/** The last browser has gone, and a virus scanner has the file with what it had open. */
+void TestEdge::theFirstPageWaitsUntilTheListIsEmpty()
+{
+#ifdef Q_OS_WIN
+    QFETCH(const DWORD, share);
+    QFETCH(const bool, isGivenBack);
+    QTemporaryDir folder;
+    QVERIFY(QDir().mkpath(folder.filePath(u"EBWebView"_s)));
+    QFile state(folder.filePath(u"EBWebView/Local State"_s));
+    QVERIFY(state.open(QIODevice::WriteOnly) && state.write(R"({"profile":{"last_active_profiles":["another"],"last_used":"another"}})") > 0);
+    state.close();
+    const HANDLE scanner = CreateFileW(QDir::toNativeSeparators(state.fileName()).toStdWString().c_str(), GENERIC_READ, share, nullptr, OPEN_EXISTING, 0, nullptr);
+    QVERIFY(scanner != INVALID_HANDLE_VALUE);
+    auto release = qScopeGuard([scanner] { CloseHandle(scanner); });
+
+    Store store;
+    Edge edge;
+    Runtime runtime(Edge::loader(), folder.path(), &store);
+    runtime.requestEnvironment();
+    QVERIFY(runtime.hasEnvironment());
+    std::optional<HRESULT> made;
+    runtime.open(runtime.browser(), QString::fromWCharArray(Profile), ProfileKeeper::Purpose::Page, [&made](HRESULT result, ICoreWebView2Controller*) { made = result; });
+    QTest::qWait(700);
+    QCOMPARE(edge.environment.calls(&ICoreWebView2Environment10::CreateCoreWebView2ControllerWithOptions), 0);
+    if (isGivenBack)
+    {
+        release.dismiss();
+        CloseHandle(scanner);
+    }
+    QTRY_COMPARE(made, S_OK);
+    QCOMPARE(edge.environment.calls(&ICoreWebView2Environment10::CreateCoreWebView2ControllerWithOptions), 1);
+    QVERIFY(state.open(QIODevice::ReadOnly));
+    QCOMPARE(state.readAll().contains("another"), !isGivenBack);
 #endif
 }
 

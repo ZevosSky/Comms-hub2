@@ -31,12 +31,15 @@
  *     say whether it is this freeze. freeze_lab.py does that
  *  4  not frozen, but the engine has drawn in a way that knows no such task, so that proves nothing
  *
+ * The watch that the program has for this freeze runs here as well, only faster. It says when it has noticed something.
+ *
  * --simulated is for a machine without a graphics card: Chromium refuses the one that Mesa computes, unless it is told not to look.
  */
 #include "LoopWatch.h"
 #include "core/Types.h"
 #include "engine/Engine.h"
 #include "engine/WebView.h"
+#include "platform/FreezeWatch.h"
 
 #include <QApplication>
 #include <QCommandLineParser>
@@ -69,6 +72,7 @@
 #include <unistd.h>
 
 using namespace Qt::StringLiterals;
+using namespace std::chrono_literals;
 using namespace hub;
 
 namespace
@@ -76,6 +80,7 @@ namespace
 
 constexpr int SilentMs = 10000; ///< The engine's own longest wait here is 5 s.
 constexpr int StartAndEndSeconds = 120;
+constexpr FreezeWatch::Pace NoticePace { 1s, 1s, 5s }; ///< Before SilentMs.
 constexpr int SettleMs = 2000;    ///< By then all pages are there, and something moves in them.
 constexpr int SteadyPages = 4;
 constexpr QSize PageSize { 420, 400 };
@@ -483,6 +488,7 @@ int main(int argc, char** argv)
     }
 
     std::atomic<int> openings = 0;
+    const FreezeWatch noticing([] { print(u"The program's watch has noticed a freeze"_s); }, NoticePace);
     const auto tell = [&](const QString& what)
     {
         print(Way::words());

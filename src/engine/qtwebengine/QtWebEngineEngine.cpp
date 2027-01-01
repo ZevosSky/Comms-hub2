@@ -32,6 +32,7 @@
 #include <malloc.h>
 #endif
 #ifdef Q_OS_UNIX
+#include <csignal>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -347,6 +348,13 @@ void QtWebEngineEngine::writeSignIns(std::function<void()> done)
     }
     if (isWriting) { QTimer::singleShot(WriteMs, this, std::move(done)); }
     else { done(); }
+}
+
+void QtWebEngineEngine::endPages()
+{
+#ifdef Q_OS_LINUX
+    for (const qint64 helper : engineProcessIds()) { ::kill(pid_t(helper), SIGKILL); }
+#endif
 }
 
 void QtWebEngineEngine::removeFolder(const QString& id)

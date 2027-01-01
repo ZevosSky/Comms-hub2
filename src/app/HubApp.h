@@ -71,6 +71,7 @@ struct HubOptions
     QString downloadFolder;                  ///< Empty: the user's Downloads folder.
     ProfileVault* vault = nullptr;           ///< Opened, and outlives this. Null: the profiles are where the engine has them, and that is all.
     bool vaultHadStopped = false;            ///< That is why the program has started again by itself.
+    bool hadFrozen = false;                  ///< The same, because the engine had.
     bool startHidden = false;
     bool startShown = false;                 ///< The user has just had it before him, so "Start in the tray" does not count.
     int trayWaitMs = 15000;                  ///< How long a hidden start waits for a desktop that is still starting to offer a tray.

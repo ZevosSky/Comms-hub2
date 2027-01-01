@@ -90,6 +90,12 @@ public:
      */
     virtual void writeSignIns(std::function<void()> done) { done(); }
 
+    /**
+     * For a program that is stuck and is about to start again, on any thread: ends the process of every page at once. Then the engine writes what
+     * pages have given it to keep. What is in localStorage it may otherwise hold back for minutes.
+     */
+    virtual void endPages() {}
+
     /** The end of a download is reported through another page of the app when the one that started it has gone. */
     virtual bool reportsOrphanedDownloads() const { return false; }
 

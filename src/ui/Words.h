@@ -82,6 +82,8 @@ QString keyChanged(PassphraseStep step);                  ///< Done.
 QString keyNotChanged(PassphraseStep step, bool wrong);   ///< `wrong`: the passphrase of now was not the right one.
 QString folderHadStopped();                               ///< And the program has started again.
 QString folderHadStoppedBriefly();
+QString hadFrozen();                                      ///< The same, because of the browser engine.
+QString hadFrozenBriefly();
 
 // Messages. Each is one whole sentence with the app's name in it.
 QString fellAsleep(const Service& service, bool withButton = false); ///< The button keeps it awake, so the text need not say how.

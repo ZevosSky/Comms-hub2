@@ -515,6 +515,13 @@ QString folderHadStopped()
 
 QString folderHadStoppedBriefly() { return QStringLiteral("Restarted. Unsent text may be gone."); }
 
+QString hadFrozen()
+{
+    return QStringLiteral("Comms Hub had stopped answering and has started again. Unsent text may be gone.");
+}
+
+QString hadFrozenBriefly() { return QStringLiteral("Restarted after a freeze. Unsent text may be gone."); }
+
 QString restartLabel(const UpdateInfo& info)
 {
     // A package asks for the system's password first, so the button must not sound as if a restart were all.

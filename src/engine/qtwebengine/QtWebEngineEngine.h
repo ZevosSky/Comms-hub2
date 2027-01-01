@@ -39,6 +39,7 @@ public:
     void releaseProfile(const QString& serviceId) override;
     void deleteProfileData(const QString& serviceId, std::function<void(bool)> done) override;
     void writeSignIns(std::function<void()> done) override;
+    void endPages() override;
     QList<qint64> sharedProcessIds() const override;
 
     int liveProfiles() const;

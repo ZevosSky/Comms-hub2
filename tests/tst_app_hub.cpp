@@ -944,6 +944,7 @@ private slots:
     void foldersOutsideTheUsersOwnArePrivate();
 #endif
     void saysOnceThatTheFolderIsOpen();
+    void saysThatItHadFrozen();
     void runsOnce();
     void findsTheRunningCopyUnderAnyName();
     void passesTheActivationTokenOn();
@@ -1787,6 +1788,12 @@ void TestAppHub::saysOnceThatTheFolderIsOpen()
     QVERIFY(!closed.app->snapshot().settings.toldOfOpenFolder);
 }
 
+void TestAppHub::saysThatItHadFrozen()
+{
+    const Fixture hub({}, false, false, [](HubOptions& options) { options.hadFrozen = true; });
+    QCOMPARE(hub.message(), words::hadFrozenBriefly());
+}
+
 void TestAppHub::runsOnce()
 {
     QTemporaryDir folder;
@@ -1808,6 +1815,15 @@ void TestAppHub::runsOnce()
     QTemporaryDir elsewhere;
     SingleInstance other(elsewhere.path());
     QCOMPARE(other.claim(), SingleInstance::Role::Primary);
+
+    // Of the program that was in this process before, so there is nobody to wait for.
+    QTemporaryDir again;
+    QVERIFY(QFile::copy(elsewhere.filePath(u"instance.lock"_s), again.filePath(u"instance.lock"_s)));
+    QElapsedTimer time;
+    time.start();
+    SingleInstance next(again.path());
+    QCOMPARE(next.claim(), SingleInstance::Role::Primary);
+    QVERIFY2(time.elapsed() < 1000, qPrintable(QString::number(time.elapsed())));
 }
 
 void TestAppHub::findsTheRunningCopyUnderAnyName()

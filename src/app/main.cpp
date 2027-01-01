@@ -14,6 +14,9 @@
 #include "core/ConfigStore.h"
 #include "core/Version.h"
 #include "engine/Engine.h"
+#ifdef __linux__
+#include "platform/FreezeWatch.h"
+#endif
 #include "platform/InputMethod.h"
 #include "platform/OwnMemory.h"
 #include "platform/SureEnd.h"
@@ -38,6 +41,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <thread>
@@ -83,6 +87,8 @@ constexpr char HelpText[] =
 /** Set for the program that this one starts in its place, and taken away there at once: nobody else is to inherit it. */
 constexpr auto GoesOn = "COMMSHUB_GOES_ON";                 // The starter for Windows knows the name as well.
 constexpr auto AfterFailure = "after a failure";
+constexpr auto AfterFreeze = "after a freeze";
+constexpr auto AfterFreezes = "after two freezes";          ///< It only says so, and opens no page.
 
 /** A new version has shown that it runs well when it has lived this long, or this long until the user quits it. */
 constexpr int TrialMs = 30000;
@@ -207,7 +213,12 @@ struct Again
     Then then = Then::End;
     qint64 stoppedAt = 0;                                   ///< See StoppedAt. 0: that was not why.
     bool stoppedTwice = false;                              ///< Not again, then.
+    bool wasFrozen = false;                                 ///< The engine was why.
+    bool isStuck = false;                                   ///< It still is, for good. So another thread than the main one starts the next program.
 };
+
+/** startAgain(), for a program that will never come to the end of run(). Empty on Windows. */
+using StartNow = std::function<void(const Again&)>;
 
 struct Wishes
 {
@@ -221,6 +232,8 @@ struct Wishes
     bool goesOn = false;                                    ///< Started by itself, see Then. Not from the command line.
     bool hasFailed = false;                                 ///< Started because a new version could not go on.
     qint64 stoppedAt = 0;                                   ///< The same, see StoppedAt.
+    bool wasFrozen = false;                                 ///< The same, and the reason was not the folder but the engine.
+    bool wasFrozenTwice = false;
 };
 
 Wishes readCommandLine(const QStringList& arguments)
@@ -278,18 +291,30 @@ void choosePlatform(QList<QByteArray>& arguments)
 }
 
 /**
+ * For a program that goes on in the process of another one. The engine's helpers end when nobody talks to them any more, and the one that shows
+ * the profiles when it has written the last of them. Nobody else would ever ask for them, and they would stay as dead entries.
+ */
+void awaitHelpers()
+{
+    for (int i = 0; i < 100 && ::waitpid(-1, nullptr, WNOHANG) >= 0; ++i) { std::this_thread::sleep_for(std::chrono::milliseconds(20)); }
+}
+
+/**
  * The same program once more, in the same process and as it was started. `program` is its file. The link leads there, too, but the
  * process would then be called "exe", and an update has put another file at that path.
  */
 [[noreturn]] void startAgain(const QByteArray& program, QList<QByteArray> arguments, const Again& again)
 {
-    // The engine's helpers end when nobody talks to them any more, and the one that shows the profiles when it has written the last of
-    // them. The program that starts now would never ask for them, and they would stay as dead entries of its own.
     for (const QString& open : QDir(u"/proc/self/fd"_s).entryList(QDir::Files | QDir::System))
     {
-        if (const int number = open.toInt(); number > STDERR_FILENO) { ::close(number); }
+        const int number = open.toInt();
+        if (number <= STDERR_FILENO) { continue; }
+        // Of a stuck program other threads still write, and the next file to be opened would get the number of one that they write to. So the
+        // system closes them all when it ends the threads, and the next program waits for the helpers.
+        if (again.isStuck) { ::fcntl(number, F_SETFD, FD_CLOEXEC); }
+        else { ::close(number); }
     }
-    for (int i = 0; i < 100 && ::waitpid(-1, nullptr, WNOHANG) >= 0; ++i) { std::this_thread::sleep_for(std::chrono::milliseconds(20)); }
+    if (!again.isStuck) { awaitHelpers(); }
     endOnSignals();
     // Only now, when it was to start again already. The session ends, for example. And at once: libraries that tidy up behind us would wait
     // for threads that have lost their files above.
@@ -299,7 +324,7 @@ void choosePlatform(QList<QByteArray>& arguments)
     std::vector<char*> pointers;
     for (QByteArray& argument : arguments) { pointers.push_back(argument.data()); }
     pointers.push_back(nullptr);
-    qputenv(GoesOn, again.then == Then::StartAfterFailure ? AfterFailure : "1");
+    qputenv(GoesOn, again.wasFrozen ? (again.stoppedTwice ? AfterFreezes : AfterFreeze) : again.then == Then::StartAfterFailure ? AfterFailure : "1");
     if (again.stoppedAt != 0) { qputenv(StoppedAt, QByteArray::number(again.stoppedAt)); }
     hub::closeMemory();                                     // The new one is open again, but it inherits the limits.
     ::execv(program.constData(), pointers.data());
@@ -340,7 +365,14 @@ int failToStart(const QString& message)
 }
 
 #ifdef Q_OS_LINUX
-/** The helper of the encrypted folder has gone. The browser gets an error for each of its files, and nothing that a page does now can be kept. */
+/**
+ * Chromium writes a cookie half a minute after it has come. Twenty seconds of that have passed when the freeze is certain, and the threads that
+ * write are not a part of it.
+ */
+constexpr std::chrono::seconds LastWrites(11);
+
+/** The helper of the encrypted folder has gone: the browser gets an error for each of its files, and nothing that a page does now can be kept.
+ *  Or the engine has frozen. */
 Again afterStopping(const Wishes& wishes, bool isHidden)
 {
     const qint64 now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -352,7 +384,7 @@ Again afterStopping(const Wishes& wishes, bool isHidden)
 }
 #endif
 
-int runHub(QApplication& app, const Wishes& wishes, hub::VaultMount* mount, Again& again)
+int runHub(QApplication& app, const Wishes& wishes, hub::VaultMount* mount, [[maybe_unused]] const StartNow& startNow, Again& again)
 {
     const bool standard = wishes.folder.isEmpty();
     const hub::AppPaths paths = pathsFor(wishes.folder);
@@ -392,7 +424,7 @@ int runHub(QApplication& app, const Wishes& wishes, hub::VaultMount* mount, Agai
     {
         hub::ThemeHost::instance().apply(hub::savedSettings(paths.data)); // What is asked before the program is there looks like the program.
         hub::VaultQuestion question(vault, wishes.hidden);
-        if (wishes.stoppedAt != 0) { question.setReason(hub::words::folderHadStopped()); }
+        if (wishes.stoppedAt != 0) { question.setReason(wishes.wasFrozen ? hub::words::hadFrozen() : hub::words::folderHadStopped()); }
         QObject::connect(&instance, &hub::SingleInstance::showRequested, &question, &hub::VaultQuestion::call);
         if (!question.open())
         {
@@ -440,11 +472,13 @@ int runHub(QApplication& app, const Wishes& wishes, hub::VaultMount* mount, Agai
     options.folderWarning = warning;
     options.electronFolder = paths.electron;
     options.vault = &vault;
-    options.vaultHadStopped = wishes.stoppedAt != 0;
+    options.vaultHadStopped = wishes.stoppedAt != 0 && !wishes.wasFrozen;
+    options.hadFrozen = wishes.wasFrozen;
     options.startHidden = wishes.hidden && !isWanted;
     options.startShown = wishes.goesOn && !wishes.hidden;
     options.standardProfile = standard;
     if (wishes.namesPlatform) { options.dockPlatform = [] { return QByteArray(); }; } // Started again, it would name the same one.
+    [[maybe_unused]] hub::Engine* const used = engine.get();
     // Declared after everything it needs, so it is gone before any of that, and before QApplication.
     auto owned = std::make_unique<hub::HubApp>(std::move(options), std::move(engine));
     hub::HubApp& hub = *owned;
@@ -477,6 +511,17 @@ int runHub(QApplication& app, const Wishes& wishes, hub::VaultMount* mount, Agai
 #else
     exitOnSignals(&hub);
 #endif
+#ifdef Q_OS_LINUX
+    std::optional<hub::FreezeWatch> freezeWatch(std::in_place, [&wishes, &startNow, used]()
+    {
+        std::fputs("Comms Hub: the browser engine has frozen. Starting again.\n", stderr);
+        used->endPages();
+        std::this_thread::sleep_for(LastWrites);
+        Again next = afterStopping(wishes, false);
+        next.wasFrozen = next.isStuck = true;
+        startNow(next);
+    });
+#endif
     hub.start();
     QElapsedTimer sinceStart;
     sinceStart.start();
@@ -487,6 +532,9 @@ int runHub(QApplication& app, const Wishes& wishes, hub::VaultMount* mount, Agai
     };
     QTimer::singleShot(TrialMs, &hub, ranWell);
     const int result = QCoreApplication::exec();
+#ifdef Q_OS_LINUX
+    freezeWatch.reset();
+#endif
     if (sinceStart.hasExpired(ShortTrialMs)) { ranWell(); }
     else { hub::update::saidNothing(); }
     owned.reset();
@@ -500,7 +548,7 @@ int runHub(QApplication& app, const Wishes& wishes, hub::VaultMount* mount, Agai
     return result;
 }
 
-int run(int& argc, char** argv, bool platformIsNamed, hub::VaultMount* mount, Again& again)
+int run(int& argc, char** argv, bool platformIsNamed, hub::VaultMount* mount, const StartNow& startNow, Again& again)
 {
     const QByteArray goesOn = qgetenv(GoesOn);
     qunsetenv(GoesOn);
@@ -527,6 +575,8 @@ int run(int& argc, char** argv, bool platformIsNamed, hub::VaultMount* mount, Ag
     wishes.namesPlatform = platformIsNamed;                 // Qt has taken it out.
     wishes.goesOn = !goesOn.isEmpty();
     wishes.hasFailed = goesOn == AfterFailure;
+    wishes.wasFrozenTwice = goesOn == AfterFreezes;
+    wishes.wasFrozen = wishes.wasFrozenTwice || goesOn == AfterFreeze;
 #ifndef Q_OS_WIN
     wishes.stoppedAt = stoppedAt;
 #endif
@@ -540,18 +590,20 @@ int run(int& argc, char** argv, bool platformIsNamed, hub::VaultMount* mount, Ag
     if (wishes.selfTest || wishes.guest) { hub::update::saidNothing(); }
     if (wishes.selfTest) { return hub::runSelfTest(wishes.encrypts); }
     if (wishes.guest) { return hub::runSelfTestGuest(*wishes.guest); }
-    const int result = runHub(app, wishes, mount, again);
-    if (!again.stoppedTwice) { return result; }
+    const int result = wishes.wasFrozenTwice ? 1 : runHub(app, wishes, mount, startNow, again);
+    if (!again.stoppedTwice && !wishes.wasFrozenTwice) { return result; }
 #ifndef Q_OS_WIN
     endOnSignals();
 #endif
     hub::Box box(u"Comms Hub"_s, u"Comms Hub had to end"_s,
-                 u"The encrypted folder with your apps' data has stopped twice. Your pages were closed to keep that data whole."_s,
+                 wishes.wasFrozenTwice
+                     ? u"It has stopped answering twice in a row. Your pages were closed, and unsent text may be gone."_s
+                     : u"The encrypted folder with your apps' data has stopped twice. Your pages were closed to keep that data whole."_s,
                  { u"Quit"_s, u"Try again"_s }, nullptr);
     box.setWarning();
     box.setDefault(1);
     std::fprintf(stderr, "Comms Hub: %s\n", qUtf8Printable(box.detail()));
-    again = { .then = box.exec() == 1 ? Then::StartVisible : Then::End };
+    again = { .then = box.exec() == 1 ? Then::StartVisible : Then::End, .wasFrozen = wishes.wasFrozenTwice };
     return 1;
 }
 
@@ -584,6 +636,7 @@ int main(int argc, char** argv)
     const QString libraries = QString::fromStdWString(hub::update::ownCopy().folder.wstring());
     QCoreApplication::setLibraryPaths({ libraries + u"/plugins"_s, libraries });
 #else
+    if (const QByteArray goesOn = qgetenv(GoesOn); goesOn == AfterFreeze || goesOn == AfterFreezes) { awaitHelpers(); }
     hub::update::startWhatCounts(argv, hub::version());     // Before anything is opened.
     hub::guardMemory();                                     // Not before: what is started there inherits a limit.
 #endif
@@ -593,7 +646,7 @@ int main(int argc, char** argv)
     QCoreApplication::setApplicationName(u"Comms Hub Native"_s); // Names the folder of the settings as well.
     Again again;
 #ifdef Q_OS_WIN
-    const int result = run(argc, argv, namesPlatform(started), nullptr, again);
+    const int result = run(argc, argv, namesPlatform(started), nullptr, {}, again);
     if (again.then == Then::StartAfterFailure) { startAtTheEnd(again.then); }
     hub::endNow(result);                                    // Every object of ours is gone by now.
     return result;
@@ -611,7 +664,8 @@ int main(int argc, char** argv)
 #else
     hub::VaultMount* const vault = nullptr;
 #endif
-    const int result = run(count, pointers.data(), namesPlatform(started), vault, again);
+    const auto startNow = [&](const Again& next) { startAgain(program, started, next); };
+    const int result = run(count, pointers.data(), namesPlatform(started), vault, startNow, again);
     if (again.then != Then::End) { startAgain(program, started, again); }
     return result;
 #endif

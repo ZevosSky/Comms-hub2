@@ -346,6 +346,10 @@ Its limits:
   form that got no answer is not sent again by Reload, and the app never sends one again by itself. (On Windows "Refresh" in
   the right-click menu is Edge's own.)
 - **A download** whose connection breaks goes on by itself if the connection is back within a minute.
+- **When everything stands still, on Linux.** The web engine has a fault by which the whole program can stop for good, above all with Nvidia's own
+  driver. Comms Hub keeps clear of it. If it happens all the same, Comms Hub notices that, starts itself again in less than a minute and says so.
+  You stay signed in, but text that you had not sent may be gone. Twice within a minute, it ends instead and asks you whether to try again. If it
+  happens more than once, start it with `--no-gpu`: pages drawn without the graphics card cannot stop like that.
 - **Ctrl+F** searches the page. Pressed again in the search bar, it goes to the page, for apps with a search of their own.
 - **WeChat.** "+" also offers a button for WeChat's own program: a click starts the one that is installed or asks it to come to
   the front, which has not been tried with the real one yet. It finds one that was installed for all users on Windows, and one from
@@ -795,9 +799,10 @@ The engine tests need a display and a user other than root and, on Ubuntu 23.10 
 Qt WebEngine has a deadlock: on Linux the whole program can stop for ever while an app is opened. That needs pages that are drawn without
 "native buffers", above all with Nvidia's own driver. Comms Hub keeps clear of it: until a new page has its first picture, which takes about a
 tenth of a second, the other pages keep the picture they have (`OpeningGate`). They wait for five seconds at most, so a first picture that takes
-longer leaves the danger as it was. `freeze_lab` brings the freeze about within seconds in Qt's own views, and shows that those of Comms Hub do
-not freeze. Its script runs all of it in 15 minutes at most and ends with a table. It is no part of `ctest` and needs `gdb`, `Xvfb`, such a
-profile as above, and for the way through Vulkan the package `mesa-vulkan-drivers`:
+longer leaves the danger as it was. Then `FreezeWatch` notices the freeze, and the program starts again. `freeze_lab` brings the freeze about
+within seconds in Qt's own views, and shows that the watch notices it there and that the views of Comms Hub do not freeze. Its script runs all of
+it in 15 minutes at most and ends with a table. It is no part of `ctest` and needs `gdb`, `Xvfb`, such a profile as above, and for the way
+through Vulkan the package `mesa-vulkan-drivers`:
 
 ```bash
 ninja -C build-test freeze_lab

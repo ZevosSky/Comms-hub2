@@ -532,7 +532,7 @@ private:
         return program.waitForFinished(LoadMs) && program.exitStatus() == QProcess::NormalExit && program.exitCode() == 0;
     }
 
-    /** The app itself, with one app of its own that shows the page "/visit". Encrypted, unless a test wants it as it is for everybody at first. */
+    /** The app itself, with one app of its own that shows m_page. Encrypted, unless a test wants it as it is for everybody at first. */
     void startHub(QProcess& hub, QProcess::ProcessChannelMode channels = QProcess::ForwardedChannels,
                   const QString& program = QCoreApplication::applicationDirPath() + u"/comms-hub"_s)
     {
@@ -548,7 +548,7 @@ private:
                 Service own;
                 own.id = u"site"_s;
                 own.name = u"Site"_s;
-                own.url = QUrl(m_site->url(u"/visit"_s));
+                own.url = QUrl(m_site->url(m_page));
                 own.icon = u"builtin:globe"_s;
                 own.enabled = true;
                 config.services.append(own);
@@ -558,7 +558,13 @@ private:
             store.flush();
             if (m_isEncrypted) { QVERIFY(turnOn()); }
         }
-        hub.setProcessEnvironment(homeIn(m_folder->path()));
+        QProcessEnvironment environment = homeIn(m_folder->path());
+        if (m_canFreeze)
+        {
+            environment.insert(u"LD_PRELOAD"_s, QCoreApplication::applicationDirPath() + u"/libfreeze_on_signal.so"_s);
+            environment.insert(u"ASAN_OPTIONS"_s, environment.value(u"ASAN_OPTIONS"_s) + u":verify_asan_link_order=0"_s);
+        }
+        hub.setProcessEnvironment(environment);
         hub.setProcessChannelMode(channels);
         hub.setUnixProcessParameters(QProcess::UnixProcessFlag::CreateNewSession); // For Ctrl+C: a group that this test is not in.
         startHelper(hub, program, { u"--profile-dir"_s, data });
@@ -631,6 +637,8 @@ private:
     std::unique_ptr<Site> m_site;
     bool m_hasKeyring = false;
     bool m_isEncrypted = true;
+    bool m_canFreeze = false;                               ///< On SIGUSR1, see freeze_on_signal.cpp.
+    QString m_page;
 
 private slots:
     void initTestCase()
@@ -645,6 +653,8 @@ private slots:
         m_site = std::make_unique<Site>();
         m_hasKeyring = false;
         m_isEncrypted = true;
+        m_canFreeze = false;
+        m_page = u"/visit"_s;
     }
     void cleanup()
     {
@@ -870,6 +880,64 @@ private slots:
             hub.terminate();
             QTRY_COMPARE_WITH_TIMEOUT(hub.state(), QProcess::NotRunning, LoadMs);
         }
+    }
+
+    void goesOnAfterAFreeze_data()
+    {
+        QTest::addColumn<bool>("isEncrypted");
+        QTest::newRow("encrypted") << true;
+        QTest::newRow("not encrypted") << false;
+    }
+    void goesOnAfterAFreeze()
+    {
+        QFETCH(const bool, isEncrypted);
+        constexpr int BackMs = 90000;                       // Up to 28 s until it is sure, 11 for the last writes, and the start: 40 on an idle PC.
+        m_isEncrypted = isEncrypted;
+        m_canFreeze = true;
+        m_page = u"/count"_s;
+        QProcess hub;
+        QByteArray said;
+        connect(&hub, &QProcess::readyRead, &hub, [&] { const QByteArray more = hub.readAll(); said += more; std::fputs(more.constData(), stderr); });
+        startHub(hub, QProcess::MergedChannels);
+        const auto openings = [this] { return m_site->openings.value("localhost"); };
+        const auto isAt = [this](int least) { return m_site->at.value("localhost") >= least; };
+        QTRY_VERIFY_WITH_TIMEOUT(isAt(5), LoadMs);
+        QTest::qWait(8000);                                 // Until what a page has kept is no longer written at once.
+        const QList<Process> before = family(hub.processId());
+        QCOMPARE(helperOf(hub.processId()) != 0, isEncrypted);
+
+        end(hub.processId(), SIGUSR1);
+        QElapsedTimer time;
+        time.start();
+        QProcess other;                                     // The user tries it himself. It takes this one for the program once that is back.
+        if (isEncrypted) { QTest::qWait(5000); startHub(other); }
+        QTRY_COMPARE_WITH_TIMEOUT(openings(), 2, BackMs);
+        qInfo("Back after %lld ms.", time.elapsed());
+        QVERIFY2(m_site->missing.isEmpty(), qPrintable(m_site->missing.join(u'\n')));
+        QCOMPARE(said.count("has frozen"), 1);
+        QCOMPARE(hub.state(), QProcess::Running);
+        for (const Process& one : before) { QVERIFY2(one.pid == hub.processId() || !isRunning(one.pid), qPrintable(one.name)); }
+        QFile lock(m_folder->filePath(u"hub/instance.lock"_s));
+        QVERIFY(lock.open(QIODevice::ReadOnly));
+        QCOMPARE(lock.readLine().trimmed().toLongLong(), hub.processId());
+        if (isEncrypted)
+        {
+            QTRY_COMPARE_WITH_TIMEOUT(other.state(), QProcess::NotRunning, LoadMs);
+            QCOMPARE(other.exitCode(), 0);
+            QCOMPARE(readableBelow(m_folder->path()), QStringList());
+        }
+        else
+        {
+            // Twice within a minute: no third time, and it says why.
+            end(hub.processId(), SIGUSR1);
+            QTRY_VERIFY2_WITH_TIMEOUT(said.contains("It has stopped answering twice in a row."), said.constData(), BackMs);
+            QTest::qWait(3000);
+            QCOMPARE(openings(), 2);
+            QVERIFY(std::ranges::none_of(family(hub.processId()), &Process::isPage));
+        }
+        hub.terminate();
+        QTRY_COMPARE_WITH_TIMEOUT(hub.state(), QProcess::NotRunning, LoadMs);
+        QCOMPARE(hub.exitStatus(), isEncrypted ? QProcess::NormalExit : QProcess::CrashExit); // The question ends with the signal.
     }
 
     void twoStartsAtOnce()

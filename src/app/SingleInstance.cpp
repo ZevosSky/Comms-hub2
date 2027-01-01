@@ -154,7 +154,9 @@ SingleInstance::Role SingleInstance::claim(int timeoutMs)
     QDeadlineTimer deadline(timeoutMs);
     Answer answer = Answer::None;
     QString owner = lockText();
-    while (!m_lock.tryLock(0))
+    // Under our own number it is from the program that was in this process before and could not end, see startAgain() in main.cpp.
+    const bool isTaken = owner == u"%1 %2"_s.arg(QCoreApplication::applicationPid()).arg(computerName()) && takeLeftLock() == QLockFile::NoError;
+    while (!isTaken && !m_lock.tryLock(0))
     {
         if (m_lock.error() != QLockFile::LockFailedError) { return Role::Failed; }
         if (const QString now = lockText(); answer == Answer::Wait && now != owner)

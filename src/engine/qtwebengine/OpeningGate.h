@@ -11,7 +11,8 @@
  * engine hands that picture over, the others keep the picture they have. When a canvas goes, the main thread waits for the graphics
  * thread as well, but without the lock.
  *
- * They wait no longer than five seconds. A computer on which a first picture takes more than that can still freeze.
+ * They wait no longer than five seconds. A computer on which a first picture takes more than that can still freeze; then platform/FreezeWatch.h
+ * has to help.
  *
  * From outside nobody can tell whether the engine shares the memory. Where it does, the others stand still just as long, for nothing.
  */

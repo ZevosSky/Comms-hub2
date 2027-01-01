@@ -20,7 +20,8 @@ call that the main thread waits for, so nothing is drawn meanwhile. When such a 
 Each row is run --runs times, as long as --minutes are not over. --only takes the rows that have all of these words in their name, such as
 "--only vulkan,ours,chance". A freeze counts only when gdb has seen both threads in their waits; --stacks keeps what it saw.
 Needs gdb, Xvfb unless --here, and a user other than root, because the sandbox stays on. Ends with 0 when every row of "bare" has frozen that holds
-the thread before it enters a page, and none of "ours". Otherwise with 1: then the lab shows nothing, the time was over, or the program can freeze.
+the thread before it enters a page, and none of "ours", and when the watch that the program has for this freeze has noticed each of them and nothing
+else. Otherwise with 1.
 """
 import argparse
 import collections
@@ -38,7 +39,8 @@ MINUTES = 15
 HOLD_MS = 300
 STAY = 60                           # For gdb. The program is ended as soon as the stacks are there.
 START_AND_END = 60
-PROVES_NOTHING = 4                  # As freeze_lab.cpp has it.
+PROVES_NOTHING = 4                  # As freeze_lab.cpp has it, and so the next one.
+NOTICED = "The program's watch has noticed a freeze"
 ENOUGH_CLOSINGS = 30
 # Between two openings in the program's views. Entries that are held must not queue up: it waits no longer than five seconds for a first picture.
 CALM_MS = 1000
@@ -56,7 +58,7 @@ MAIN = re.compile(r"QBasicMutex::lockInternal\(\).*\n.* in (?:QtWebEngineCore::N
                   r"|\?\? \(\) from \S*libQt6WebEngineCore)")
 GRAPHICS = re.compile(r"QtWebEngineCore::Compositor::(bind|unbind)\(")
 Row = collections.namedtuple("Row", "name way options ours must_freeze")
-Outcome = collections.namedtuple("Outcome", "words openings waits way")
+Outcome = collections.namedtuple("Outcome", "words openings waits way noticed")
 
 
 def rows(ways):
@@ -134,6 +136,10 @@ def run(program, row, options):
 
 def follow(command, environment, options, name):
     way, openings, said = "", 0, []
+
+    def outcome(words, waits=""):
+        return Outcome(words, openings, waits, way, NOTICED in said)
+
     process = subprocess.Popen(command, env=environment, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
                                start_new_session=True)
     signal.alarm(options.seconds + STAY + START_AND_END)    # Whoever waits for its next line must not wait for ever.
@@ -151,13 +157,13 @@ def follow(command, environment, options, name):
             if options.stacks:
                 number = len(list(options.stacks.glob("*.txt"))) + 1
                 (options.stacks / f"{number:03} {re.sub('[,<>]', '', name)}.txt").write_text("\n".join([*said, stacks]))
-            return Outcome(line + ("" if waits else ", but gdb has not seen this freeze"), openings, waits, way)
+            return outcome(line + ("" if waits else ", but gdb has not seen this freeze"), waits)
         code = process.wait()
         if code == PROVES_NOTHING:
-            return Outcome(f"{said[-1]}, and it could not freeze", openings, "", way)
-        return Outcome(said[-1] if code == 0 else f"ended with {code}: {' | '.join(said[-3:])}", openings, "", way)
+            return outcome(f"{said[-1]}, and it could not freeze")
+        return outcome(said[-1] if code == 0 else f"ended with {code}: {' | '.join(said[-3:])}")
     except TimeoutError:
-        return Outcome("did not end", openings, "", way)
+        return outcome("did not end")
     finally:
         signal.alarm(0)
         try:
@@ -217,7 +223,9 @@ def main():
     broken = [row.name for row, outcomes in table if row.ours and any(one.words.startswith("frozen") for one in outcomes)]
     print(f"\nQt's own views, held before they entered a page and not frozen: {'; '.join(missed) or 'none'}")
     print(f"The program's views, frozen: {'; '.join(broken) or 'none'}")
-    sys.exit(1 if missed or broken or not all(outcomes for _, outcomes in table) else 0)
+    wrong = [row.name for row, outcomes in table if any(bool(one.waits) != one.noticed for one in outcomes)]
+    print(f"Frozen and not noticed by the program's watch, or noticed and not frozen: {'; '.join(wrong) or 'none'}")
+    sys.exit(1 if missed or broken or wrong or not all(outcomes for _, outcomes in table) else 0)
 
 
 if __name__ == "__main__":

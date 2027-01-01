@@ -327,7 +327,7 @@ if(BUILD_TESTING AND TARGET Qt6::Test)
         endif()
         # tst_core_* needs only hub_core, tst_update_* hub_update, tst_ui_* the widgets, tst_vault_* hub_vault, tst_app_* everything.
         if(name MATCHES "^tst_app_")
-            target_link_libraries(${name} PRIVATE hub_app Qt6::Test)
+            target_link_libraries(${name} PRIVATE hub_app Qt6::Test ${CMAKE_DL_LIBS}) # The C library of the packages has dlsym() in one of its own.
         elseif(name MATCHES "^tst_engine_")
             target_link_libraries(${name} PRIVATE hub_engine hub_vault Qt6::Test)
             if(TARGET Qt6::WebEngineWidgets) # One test changes a setting that the app has no reason to change.

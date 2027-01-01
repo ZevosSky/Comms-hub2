@@ -3504,8 +3504,21 @@ private slots:
 #endif
     }
 
-    /** A click on another app's notification puts that app in front of the page, but not in front of the print box. */
-    void aPageBehindAnotherAppPrintsAsItLooks()
+    /**
+     * A click on another app's notification puts that app in front of the page, but not in front of the print box. And the whole window
+     * can go meanwhile, to the tray for instance: then the page gets the window's colour for its ground, until it has drawn again.
+     */
+    void aPageThatNobodySeesPrintsAsItLooks_data()
+    {
+        QTest::addColumn<bool>("isWindow");
+        QTest::addColumn<bool>("isBack");
+        QTest::addColumn<bool>("isPrinted");
+        QTest::newRow("another app is in front") << false << false << true;
+        QTest::newRow("the window is gone") << true << false << true;
+        QTest::newRow("the window was gone") << true << true << true;
+        QTest::newRow("the window is gone, and nothing is printed") << true << false << false;
+    }
+    void aPageThatNobodySeesPrintsAsItLooks()
     {
 #if __has_include(<QWebEngineView>)
         const auto before = qScopeGuard([palette = QApplication::palette()] { QApplication::setPalette(palette); });
@@ -3528,21 +3541,45 @@ private slots:
             return drawn;
         };
         m_site->page(u"/bare"_s, "<title>bare</title>Words on paper<script>onload = () => { setTimeout(print, 500); }</script>");
+        QFETCH(bool, isWindow);
+        QFETCH(bool, isBack);
+        QFETCH(bool, isPrinted);
+        const QColor ground = dark.color(QPalette::Window);
         QByteArray inView;
-        for (const bool behind : { false, true })
+        for (const bool isSeen : { true, false })
         {
-            const Shown view(makeView());
+            Shown view(makeView());
+            const QWebEnginePage& page = *view->widget()->findChild<QWebEngineView*>()->page();
             view->load(m_site->url(u"/bare"_s));
             QTRY_COMPARE_WITH_TIMEOUT(printBoxes().size(), 1, LoadMs);
-            QTRY_COMPARE(view->widget()->findChild<QWebEngineView*>()->page()->backgroundColor(), QColor(Qt::white)); // It has drawn.
-            view->widget()->setHidden(behind);
-            QTest::qWait(300);
-            const QString target = m_folder->filePath(behind ? u"behind.pdf"_s : u"seen.pdf"_s);
-            printTo(target);
-            QTRY_VERIFY_WITH_TIMEOUT(sheet(target).contains(" Tf"), LoadMs); // Text.
+            QTRY_COMPARE(page.backgroundColor(), QColor(Qt::white)); // It has drawn.
+            QWidget* const hidden = isSeen ? nullptr : isWindow ? &view.window : view->widget();
+            if (hidden)
+            {
+                hidden->hide();
+                QTest::qWait(300);
+                QCOMPARE(page.backgroundColor(), isWindow ? ground : QColor(Qt::white));
+                if (isBack)
+                {
+                    hidden->resize(hidden->size() + QSize(20, 0)); // So the picture that Qt has kept of the page is no good any more.
+                    hidden->show();
+                    QCOMPARE(page.backgroundColor(), ground);
+                }
+            }
+            const QString target = m_folder->filePath(u"%1, %2.pdf"_s.arg(QLatin1StringView(QTest::currentDataTag()), isSeen ? u"seen"_s : u"unseen"_s));
+            if (isSeen || isPrinted)
+            {
+                printTo(target);
+                QTRY_VERIFY_WITH_TIMEOUT(sheet(target).contains(" Tf"), LoadMs); // Text.
+                if (isSeen) { inView = sheet(target); }
+                else { QVERIFY(sheet(target) == inView); }
+            }
+            else { printBoxes().first()->reject(); }
             QTRY_VERIFY(printBoxes().isEmpty());
-            if (!behind) { inView = sheet(target); }
-            else { QCOMPARE(sheet(target), inView); }
+            // And what the window shows is as before.
+            if (hidden && isWindow && !isBack) { QTRY_COMPARE(page.backgroundColor(), ground); QTest::qWait(300); QCOMPARE(page.backgroundColor(), ground); }
+            if (hidden) { hidden->show(); }
+            QTRY_COMPARE(page.backgroundColor(), QColor(Qt::white));
         }
 #endif
     }

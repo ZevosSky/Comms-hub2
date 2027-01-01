@@ -227,7 +227,7 @@ PageGround* QtWebView::makeGround()
     PageGround::Page page;
     page.setGround = [live = m_live.get(), cover = new Cover(m_live->container())](const QColor& ground, bool drawn)
     {
-        live->page().setBackgroundColor(ground);
+        live->setGround(ground);
         cover->setShown(!drawn);
     };
     page.ask = [live = m_live.get()](const QString& script, std::function<void(int)> answer)

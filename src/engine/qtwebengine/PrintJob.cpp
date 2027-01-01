@@ -103,6 +103,7 @@ void PrintJob::print()
     m_page.emplace(m_live);
     m_live.profile().printStarted();
     m_patience.start(GiveUp);
+    m_live.setOnPaper(true); // Its window may have been away while the box was open, and the ground is the window's colour since.
     if (m_printer->outputFormat() == QPrinter::PdfFormat)
     {
         // Straight from the page: letters stay letters, where a printed file would hold pictures of them.
@@ -125,6 +126,7 @@ void PrintJob::askPage()
     {
         if (!self || !answer.isValid()) { return; }
         self->m_isHandedOver = true;
+        self->m_live.setOnPaper(false);
         if (self->m_isClosed && self->m_patience.isActive()) { self->m_patience.start(GiveUpClosed); }
     };
     QWebEngineFrame frame = m_frame.value_or(m_live.page().mainFrame());
@@ -153,6 +155,7 @@ void PrintJob::giveUp(bool tell)
 void PrintJob::finish()
 {
     m_patience.stop();
+    m_live.setOnPaper(false);
     disconnect(&m_live.page(), nullptr, this, nullptr);
     disconnect(&m_live.view(), nullptr, this, nullptr);
     emit finished();

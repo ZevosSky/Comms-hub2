@@ -8,6 +8,7 @@
 #include "engine/common/PageMessages.h"
 #include "engine/qtwebengine/FrameGate.h"
 
+#include <QColor>
 #include <QElapsedTimer>
 #include <QObject>
 #include <QPointer>
@@ -177,6 +178,10 @@ public:
     void setFullScreen(bool on, const QUrl& origin = {});
     void leaveFullScreen();                                ///< Tells the page as well.
     bool isFullScreen() const { return m_fullScreen != nullptr; }
+    /** What lies below a page that has no ground of its own. */
+    void setGround(const QColor& ground);
+    /** While it is printed that is white, whatever the window shows there. */
+    void setOnPaper(bool on);
     void openDevTools();
     bool isInspected() const { return m_devTools != nullptr; }
     void print(const std::optional<QWebEngineFrame>& frame = {}); ///< Null: the whole page.
@@ -206,6 +211,8 @@ private:
     std::unique_ptr<FullScreenWindow> m_fullScreen;
     std::unique_ptr<DevToolsWindow> m_devTools;
     std::unique_ptr<PrintJob> m_print;
+    QColor m_ground = Qt::white;
+    bool m_isOnPaper = false;
     QUrl m_afterPrint;
     bool m_isPrintOld = false; ///< It is about a document that is about to go.
 

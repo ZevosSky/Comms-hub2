@@ -533,6 +533,18 @@ void LivePage::leaveFullScreen()
     setFullScreen(false);
 }
 
+void LivePage::setGround(const QColor& ground)
+{
+    m_ground = ground;
+    if (!m_isOnPaper) { m_page->setBackgroundColor(ground); }
+}
+
+void LivePage::setOnPaper(bool on)
+{
+    m_isOnPaper = on;
+    m_page->setBackgroundColor(on ? QColor(Qt::white) : m_ground);
+}
+
 void LivePage::openDevTools()
 {
     if (!m_devTools)

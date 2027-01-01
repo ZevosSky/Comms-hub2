@@ -169,7 +169,10 @@ const tick = async () => {
 tick();
 </script>)html";
 
-    /** Nothing but one colour, "c". At "hang" it says so, as a page that holds, and then hears and draws nothing for four seconds. */
+    /**
+     * Nothing but one colour, "c". At "hang" it says so, as a page that holds, and then hears and draws nothing for four seconds. With "busy" it is
+     * one as large services have them: long scripts when it is shown and in its first frames, and much to lay out and to paint, all in that colour.
+     */
     static constexpr char Plain[] = R"html(<!doctype html><meta charset="utf-8"><title>Plain</title>
 <script>
 "use strict";
@@ -179,13 +182,30 @@ document.documentElement.style.background = "#" + asked.get("c");
 let clicks = 0, keys = 0;
 addEventListener("pointerdown", () => { ++clicks; });
 addEventListener("keydown", () => { ++keys; });
+const work = ms => { for (const end = performance.now() + ms; performance.now() < end;) { } };
+const fill = () => {
+  const look = document.createElement("style"), colour = document.documentElement.style.background;
+  look.textContent = `body{margin:0;overflow:hidden;color:${colour};font:13px sans-serif}.wide i{width:82px}
+    i{display:inline-block;width:80px;margin:1px;padding:2px;border-radius:5px;
+      background:linear-gradient(${colour},${colour});box-shadow:0 0 9px ${colour}}`;
+  document.head.append(look);
+  document.body.innerHTML = Array.from({ length: 2000 }, (_, i) => `<i>word ${i}</i>`).join("");
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState !== "visible") { return; }
+    work(80);
+    let left = 2;
+    const next = () => { document.body.classList.toggle("wide"); work(30); if (--left > 0) { requestAnimationFrame(next); } };
+    requestAnimationFrame(next);
+  });
+};
+if (asked.has("busy")) { addEventListener("DOMContentLoaded", fill); }
 const say = async holds => (await fetch("/say?" + new URLSearchParams({ n: name, holds, clicks, keys,
   visible: document.visibilityState === "visible" ? 1 : 0, focus: document.hasFocus() ? 1 : 0 }), { cache: "no-store" })).text();
 const tick = async () => {
   try {
     if (await say(0) === "hang") {
       await say(1);
-      for (const end = performance.now() + 4000; performance.now() < end;) { }
+      work(4000);
     }
   } catch { }
   setTimeout(tick, 200);
@@ -218,6 +238,7 @@ tick();
                 request.append(part, static_cast<size_t>(size));
             }
             const std::string target = request.substr(0, request.find("\r\n"));
+            const bool isLocked = target.starts_with("GET /locked?"); // Nobody has the password. The page is what comes after a no.
             std::string body;
             if (target.starts_with("GET /page?"))
             {
@@ -225,9 +246,11 @@ tick();
                 const std::lock_guard lock(m_mutex);
                 if (!m_firstAsked) { m_firstAsked = GetTickCount64(); }
             }
-            else if (target.starts_with("GET /plain?")) { body = Plain; }
+            else if (target.starts_with("GET /plain?") || isLocked) { body = Plain; }
             else if (target.starts_with("GET /say?")) { body = hear(target.substr(9)); }
-            const std::string answer = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: "
+            const std::string status = isLocked ? "401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"test\"" : "200 OK";
+            const std::string answer = "HTTP/1.1 " + status
+                + "\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: "
                 + std::to_string(body.size()) + "\r\n\r\n" + body;
             send(client, answer.data(), static_cast<int>(answer.size()), 0);
             shutdown(client, SD_SEND);
@@ -608,7 +631,7 @@ public:
                 // Its questions are called the same, but they belong to a window.
                 w.kind = GetWindowLongPtrW(handle, GWL_EXSTYLE) & WS_EX_TOOLWINDOW ? Kind::Bubble : GetWindow(handle, GW_OWNER) ? Kind::Question : Kind::Main;
             }
-            else if (starts(L"Page main")) { w.kind = Kind::Question; } // What the page asks is called after its app.
+            else if (starts(L"Page main") || starts(L"Sign in - ")) { w.kind = Kind::Question; } // What the page asks is called after its app.
             else if (w.title.find(L"Page popup") != std::wstring::npos) { w.kind = Kind::Popup; }
             else if (starts(L"http://127.0.0.1")) { w.kind = Kind::Film; } // Called after the site.
             else if (starts(L"Add an app")) { w.kind = Kind::Dialog; }
@@ -2353,21 +2376,23 @@ private:
         return clockMs();
     }
 
+    /** False: its page did not come, which has been reported then. */
+    bool opensApp(const std::string& where, POINT tile, const std::string& page)
+    {
+        click(tile.x, tile.y);
+        const auto isSeen = [&] { const Said said = m_pages.last(page); return said.visible && said.times > 2; };
+        if (!comes(where + ": the page " + page + " opens", isSeen)) { return false; }
+        pause(1500);                                        // Its words have gone, and the tip of the button with them.
+        return true;
+    }
+
     /** What lies where the page is while one open app takes the place of another, in the window or in the dock. */
     void changes(const std::string& where)
     {
         const Kind kind = m_mode == Full ? Kind::Main : Kind::Bubble;
         const auto one = tileOf(L"Plain one"), two = tileOf(L"Plain two");
         if (!one || !two) { return; }
-        const auto opens = [&](POINT tile, const char* page)
-        {
-            click(tile.x, tile.y);
-            const auto isSeen = [&] { const Said said = m_pages.last(page); return said.visible && said.times > 2; };
-            if (!comes(where + ": the page " + page + " opens", isSeen)) { return false; }
-            pause(1500);                                    // Its words have gone, and the tip of the button with them.
-            return true;
-        };
-        if (!opens(*one, "one") || !opens(*two, "two")) { return; }
+        if (!opensApp(where, *one, "one") || !opensApp(where, *two, "two")) { return; }
         const auto holder = m_program->window(kind);
         const std::vector<HWND> shown = holder ? pagesIn(holder->handle) : std::vector<HWND>();
         if (!check(shown.size() == 1, where + ": one page is shown", print("%zu are", shown.size()))) { return; }
@@ -2432,8 +2457,115 @@ private:
             pause(1000);
         }
         hands(where, *one, area);
-        if (kind == Kind::Main) { outOfTheTray(where); }
-        else { unfolds(where, area); }
+        if (kind == Kind::Main)
+        {
+            busy(where + "-busy", *one, area);
+            locked(where + "-locked", area);
+            outOfTheTray(where);
+        }
+        else
+        {
+            unfolds(where, area);
+            lockedUnderFilm(where + "-locked");
+        }
+    }
+
+    /** Twenty changes to a page that has much to do when it is shown: its third frame may begin before its first picture is on the screen. */
+    void busy(const std::string& where, POINT one, const RECT& area)
+    {
+        const auto tile = tileOf(L"Plain busy");
+        if (!tile || !opensApp(where, *tile, "busy")) { return; }
+        constexpr int Changes = 20;
+        int clean = 0;
+        double longest = 0, white = 0;
+        std::string came;
+        for (int i = 1; i <= Changes; ++i)
+        {
+            click(one.x, one.y);
+            pause(600);
+            const Seam seam = filmChange(where + print("-%d", i), area, true, 900, [&] { return clickAt(*tile); });
+            clean += seam.colours.empty();
+            longest = std::max(longest, seam.neither);
+            white += seam.white;
+            came += (i == 1 ? "" : ", ") + (seam.there < 0 ? std::string("never") : print("%.0f", seam.there));
+        }
+        m_report.decides(where + print(": of %d changes to a page that is busy when it is shown %d showed nothing but the two. Something else was "
+                                       "there for at most %.0f ms, white for %.0f ms in all", Changes, clean, longest, white)
+                         + ". The new page was there, and nothing else, after " + came + " ms");
+    }
+
+    std::optional<Window> questionBox() const { return m_program->window(Kind::Question); }
+
+    /** The server of this page asks for a name and a password, and the program asks the user. Not more often than three times a minute. */
+    bool asksForPassword(const std::string& where)
+    {
+        if (!comes(where + ": the question for a password comes", [&] { return questionBox().has_value(); })) { return false; }
+        pause(1000);
+        return true;
+    }
+    bool refusePassword(const std::string& where)
+    {
+        const ULONGLONG then = GetTickCount64();
+        if (const auto box = questionBox()) { PostMessageW(box->handle, WM_CLOSE, 0, 0); }
+        const auto isOver = [&] { const Said said = m_pages.last("locked"); return !questionBox() && said.when > then && said.visible; };
+        if (!comes(where + ": after a no the server's own page comes", isOver)) { return false; }
+        pause(1000);
+        return true;
+    }
+
+    /** While the question is open Edge has an empty page below it. */
+    void locked(const std::string& where, const RECT& area)
+    {
+        const HWND main = mainWindow();
+        const auto tile = tileOf(L"Plain locked");
+        if (!tile) { return; }
+        const RECT below { area.left, area.bottom - heightOf(area) / 4, area.right, area.bottom }; // Where the question does not reach.
+        click(tile->x, tile->y);
+        for (int i = 1; i <= 2; ++i)
+        {
+            if (!asksForPassword(where) || !refusePassword(where)) { return; }
+            const auto reload = m_fingers.find(main, L"Reload");
+            if (!check(reload.has_value(), where + ": there is a button to reload with", m_fingers.names(main))) { return; }
+            const Seam again = filmChange(where + print("-reload-%d", i), below, true, 1500, [&]
+            {
+                return clickAt({ (reload->left + reload->right) / 2, (reload->top + reload->bottom) / 2 });
+            });
+            m_report.decides(where + print(": loaded again. Below the question it was white for %.0f ms", again.white) + again.colours);
+        }
+        if (!asksForPassword(where)) { return; }
+        ShowWindow(main, SW_MINIMIZE);
+        comes(where + ": the window is minimised", [&] { return IsIconic(main) && !questionBox(); });
+        const auto behind = layBehind();
+        const Seam back = filmChange(where + "-restored", below, true, 1500, [&]
+        {
+            const double at = clockMs();
+            ShowWindow(main, SW_RESTORE);
+            front(main);
+            return at;
+        });
+        m_report.decides(where + print(": minimised and brought back. Below the question it was white for %.0f ms", back.white) + back.colours);
+        comes(where + ": the question comes back with the window", [&] { return questionBox().has_value(); });
+        refusePassword(where);
+    }
+
+    /** The dock makes way for a window that fills the screen, with everything that belongs to it. */
+    void lockedUnderFilm(const std::string& where)
+    {
+        const auto tile = tileOf(L"Plain locked");
+        if (!tile) { return; }
+        click(tile->x, tile->y);
+        if (!asksForPassword(where)) { return; }
+        {
+            const Stranger film(L"A film", primary().rcMonitor, 0, RGB(10, 90, 40));
+            ShowWindow(film.handle(), SW_SHOW);
+            front(film.handle());
+            if (!comes(where + ": the dock makes way for a film", [&] { return !m_program->window(Kind::Strip) && !questionBox(); })) { return; }
+            pause(1000);
+        }
+        if (!comes(where + ": and is back after it", [&] { return m_program->window(Kind::Bubble).has_value(); })) { return; }
+        pause(1000);
+        m_report.decides(where + ": a film came while the question for a password was open. After it that is " + (questionBox() ? "back" : "gone"));
+        if (questionBox()) { refusePassword(where); }
     }
 
     /** Page two is open. Whoever clicks and types at the moment when page one comes means page one. */
@@ -2527,13 +2659,13 @@ private:
     {
         if (m_wine) { m_report.skip("flashes: Wine shows windows in its own way"); return; }
         endSession();
-        const auto app = [&](const char* name, COLORREF c)
+        const auto app = [&](const char* name, COLORREF c, const char* page = "plain?")
         {
-            return print(R"(,{"id":"%s","name":"Plain %s","url":"http://127.0.0.1:%d/plain?n=%s&c=%02x%02x%02x","icon":"builtin:globe","enabled":true})",
-                         name, name, m_pages.port(), name, GetRValue(c), GetGValue(c), GetBValue(c));
+            return print(R"(,{"id":"%s","name":"Plain %s","url":"http://127.0.0.1:%d/%sn=%s&c=%02x%02x%02x","icon":"builtin:globe","enabled":true})",
+                         name, name, m_pages.port(), page, name, GetRValue(c), GetGValue(c), GetBValue(c));
         };
         m_looks = R"(,"appearance":"dark")";
-        m_apps = app("one", PlainOne) + app("two", PlainTwo);
+        m_apps = app("one", PlainOne) + app("two", PlainTwo) + app("busy", PlainTwo, "plain?busy=1&") + app("locked", PlainTwo, "locked?");
         if (session(Full)) { changes("flashes-window"); }
         endSession();
         darkStart("flashes-start-dock", Dock);

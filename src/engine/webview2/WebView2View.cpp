@@ -73,6 +73,8 @@ constexpr qsizetype MaxFindLength = 500;
 constexpr std::size_t MaxOpenDecisions = 32;
 /** A page that wants camera and microphone makes Edge ask twice in a row; the person should be asked once. */
 constexpr int MediaRequestsMs = 60;
+/** So long Edge may take to ask for a password after its empty page has come. Both together took up to 1.5 s on a busy PC. */
+constexpr int QuestionMs = 3000;
 /** Edge restores a site's own zoom right after a new document starts; later changes come from Ctrl and the wheel. */
 constexpr qint64 ZoomSettleMs = 250;
 constexpr double ZoomTolerance = 0.001;
@@ -205,6 +207,12 @@ View::View(std::shared_ptr<Runtime> runtime, QString profile, const Service& ser
     m_mediaTimer.setSingleShot(true);
     m_mediaTimer.setInterval(MediaRequestsMs);
     connect(&m_mediaTimer, &QTimer::timeout, this, &View::askMediaRequests);
+    m_questionTimer.setSingleShot(true);
+    m_questionTimer.setInterval(QuestionMs);
+    connect(&m_questionTimer, &QTimer::timeout, this, [this]
+    {
+        if (m_untold && !m_passwordBox) { endLoading(std::exchange(m_untold, std::nullopt)); }
+    });
     connect(&m_downloads, &DownloadList::finished, this,
             [this](const QString& path, bool ok, DownloadProblem problem) { m_delegate.downloadFinished(*this, path, ok, problem); });
     connect(m_runtime.get(), &Runtime::environmentReady, this, [this]
@@ -930,6 +938,7 @@ void View::onNavigationStarting(ICoreWebView2NavigationStartingEventArgs* borrow
     m_isErrorPage = false;
     m_isLeaving = true;
     m_refusal->setLoading();
+    m_untold.reset();
     setLoading(true);
 }
 
@@ -992,6 +1001,7 @@ void View::onContentLoading(ICoreWebView2ContentLoadingEventArgs* args)
     m_messages.documentChanged();
     m_isErrorPage = readFlag(args, &ICoreWebView2ContentLoadingEventArgs::get_IsErrorPage);
     if (m_isErrorPage) { return; }
+    withdrawPasswordBox();      // Somebody has gone to another page instead. The one that asks is an error page for Edge, see below.
     m_failedUrl.clear();
     m_refusal->forget();
     m_ground->setCommitted();
@@ -1017,9 +1027,30 @@ void View::onNavigationCompleted(ICoreWebView2NavigationCompletedEventArgs* args
         m_ground->setLoaded();
         m_refusal->setLoaded(m_becameDownload ? 0 : httpStatusOf(args));
     }
+    if (failure && failure->mayBeQuestion)
+    {
+        m_untold = failure;
+        m_ground->setWindowGone();                          // That page is empty, so its white would only be a flash.
+        waitForQuestion();
+    }
+    else { endLoading(failure); }
+}
+
+void View::endLoading(const std::optional<Failure>& failure)
+{
     const QPointer<View> self(this);
     setLoading(false);
     if (self && failure) { emit loadFailed(failure->kind, failure->message); }
+}
+
+/**
+ * When a server wants a name and a password, Edge ends the navigation as failed, with an empty page, and asks for them before it says
+ * so or after. Whatever the answer, it then loads the page once more, and after a no that is what the server had sent. So all of this
+ * is still loading. An app that heard of a failure would take the page out of its window, and out of sight no question may come up.
+ */
+void View::waitForQuestion()
+{
+    if (m_untold) { m_questionTimer.start(); }
 }
 
 std::optional<View::Failure> View::failureOf(ICoreWebView2NavigationCompletedEventArgs* args) const
@@ -1033,7 +1064,7 @@ std::optional<View::Failure> View::failureOf(ICoreWebView2NavigationCompletedEve
     if (http >= 400 && m_isErrorPage)
     {
         const LoadFailure kind = http == RefusalWatch::Refused ? LoadFailure::Refused : LoadFailure::Other;
-        return Failure { kind, u"The site answered with error %1 and nothing else."_s.arg(http) };
+        return Failure { kind, u"The site answered with error %1 and nothing else."_s.arg(http), http == 401 };
     }
     if (http >= 400 || (http > 0 && status == COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN)) { return std::nullopt; }
     switch (status)
@@ -1067,7 +1098,7 @@ std::optional<View::Failure> View::failureOf(ICoreWebView2NavigationCompletedEve
     case COREWEBVIEW2_WEB_ERROR_STATUS_VALID_PROXY_AUTHENTICATION_REQUIRED:
         return Failure { LoadFailure::Other, u"The network's proxy server asks for a password, which Comms Hub does not send."_s };
     case COREWEBVIEW2_WEB_ERROR_STATUS_VALID_AUTHENTICATION_CREDENTIALS_REQUIRED:
-        return Failure { LoadFailure::Other, u"This page needs a user name and a password. Reload it to be asked for them."_s };
+        return Failure { LoadFailure::Other, u"This page needs a user name and a password. Reload it to be asked for them."_s, true };
     case COREWEBVIEW2_WEB_ERROR_STATUS_REDIRECT_FAILED:
         return Failure { LoadFailure::Redirects, u"The site redirected too often."_s };
     default: // Edge has no name for it. What is left is nearly always a connection that broke off.
@@ -1357,6 +1388,7 @@ void View::onPasswordRequest(ICoreWebView2BasicAuthenticationRequestedEventArgs*
         args->put_Cancel(TRUE);
         return;
     }
+    waitForQuestion();                                      // For what comes of it, from now on.
     auto decision = remember(deferDecision<ICoreWebView2BasicAuthenticationRequestedEventArgs>(
         args, [](ICoreWebView2BasicAuthenticationRequestedEventArgs* request, bool yes) { request->put_Cancel(yes ? FALSE : TRUE); }));
     if (!decision) { return; }
@@ -1379,7 +1411,7 @@ void View::askForPassword(const SignInDialog::Question& question, PasswordReques
     }
     if (!isInFront() || !m_passwords.take(QString(), static_cast<qint64>(GetTickCount64()))) { return; }
     leaveFullScreen();
-    auto* const box = new SignInDialog(question, m_host);
+    auto* const box = new SignInDialog(question, *m_host);
     m_passwordBox = box;
     m_passwordHost = question.host;
     m_passwordRequests.push_back(std::move(request));
@@ -1389,9 +1421,16 @@ void View::askForPassword(const SignInDialog::Question& question, PasswordReques
         m_passwordBox.clear();
         if (button == 1) { givePassword(box->user(), box->password()); }
         else { m_passwordRequests.clear(); }
+        waitForQuestion();
     });
     // One that goes down with the window it belongs to does not say that it has finished.
-    connect(box, &QObject::destroyed, this, [this] { if (!m_passwordBox) { m_passwordRequests.clear(); } });
+    connect(box, &QObject::destroyed, this, [this, box]
+    {
+        if (m_passwordBox && m_passwordBox != box) { return; }  // Another one is open. This one is still in the pointer: a widget says so early.
+        m_passwordBox.clear();
+        m_passwordRequests.clear();
+        waitForQuestion();
+    });
     box->show();
     box->raise();
 }
@@ -1417,6 +1456,7 @@ void View::withdrawPasswordBox()
         box->deleteLater();
     }
     m_passwordRequests.clear();
+    m_untold.reset();
 }
 
 /** What was to come does not. Edge need not say so, since nothing has failed. */

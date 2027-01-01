@@ -61,6 +61,11 @@ bool isInFront(const QWidget& page, const QWidget* fullScreen)
     return page.isEnabled() && place.isVisible() && !place.window()->isMinimized();
 }
 
+void watchSight(QWidget& page, QWidget& box, std::function<void()> look)
+{
+    new Sight(page, box, std::move(look));                  // Its child.
+}
+
 PageMessages::PageMessages(Page page, std::function<qint64()> clock) : m_page(std::move(page)), m_clock(std::move(clock)) {}
 
 PageMessages::~PageMessages()
@@ -139,7 +144,7 @@ void PageMessages::ask(const Message& message, std::function<void(const Answer&)
     });
     // One that goes down with the window it belongs to does not say that it has finished.
     QObject::connect(box, &QObject::destroyed, box, [this] { settle({}); });
-    new Sight(*m_page.widget(), *box, [this] { if (!m_page.isInFront()) { withdraw(); } }); // Its child.
+    watchSight(*m_page.widget(), *box, [this] { if (!m_page.isInFront()) { withdraw(); } });
     box->show();
     box->raise();
 }

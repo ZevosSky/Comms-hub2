@@ -14,6 +14,7 @@
 #include "engine/Engine.h"
 #include "engine/WebView.h"
 #include "engine/common/RefusalWatch.h"
+#include "engine/common/SignInDialog.h"
 
 #include <QAbstractItemModel>
 #include <QApplication>
@@ -3443,6 +3444,66 @@ private slots:
         LOAD(view, m_site->url(u"/private"_s));
         EXPECT_TITLE(view, u"refused"_s);
         QVERIFY(!asked);
+    }
+
+    /** Another app comes to the front while it is open. */
+    void theQuestionForAPasswordGoesWithItsPage()
+    {
+        m_site->protect(u"/private"_s, "ann:secret");
+        const Shown view(makeView(u"auth-5"_s));
+        const QSignalSpy failures(view.view.get(), &WebView::loadFailed);
+        QElapsedTimer away;
+        bool wasLeft = false;
+        QTimer person;
+        connect(&person, &QTimer::timeout, this, [&]
+        {
+            auto* const box = qobject_cast<SignInDialog*>(QApplication::activeModalWidget());
+            if (!box) { return; }
+            if (!away.isValid()) { view->widget()->setParent(nullptr); away.start(); }
+            else if (away.elapsed() > 1000) { wasLeft = true; box->reject(); }
+        });
+        person.start(20);
+        LOAD(view, m_site->url(u"/private"_s));
+        EXPECT_TITLE(view, u"refused"_s);
+        QVERIFY(away.isValid());
+        QVERIFY2(!wasLeft, "the question lay in front of another app");
+        QCOMPARE(failures.size(), 0);
+    }
+
+    void aReloadAsksForAPasswordOnce()
+    {
+        m_site->page(u"/private"_s, "<title>before</title>");
+        const Shown view(makeView(u"auth-6"_s));
+        LOAD(view, m_site->url(u"/private"_s));
+        EXPECT_TITLE(view, u"before"_s);
+        m_site->page(u"/private"_s, "<title>private</title>");
+        m_site->protect(u"/private"_s, "ann:secret");
+        const QSignalSpy failures(view.view.get(), &WebView::loadFailed);
+        qsizetype atOnce = 0;
+        QElapsedTimer reloaded;
+        QTimer person;
+        connect(&person, &QTimer::timeout, this, [&]
+        {
+            QList<SignInDialog*> boxes = view->widget()->findChildren<SignInDialog*>();
+            boxes.removeIf([](const SignInDialog* box) { return !box->isVisible(); });
+            atOnce = std::max(atOnce, boxes.size());
+            if (boxes.isEmpty()) { return; }
+            if (!reloaded.isValid()) { reloaded.start(); view->reload(false); }
+            else if (reloaded.elapsed() > 1000)
+            {
+                for (QLineEdit* field : boxes.constLast()->findChildren<QLineEdit*>())
+                {
+                    field->setText(field->echoMode() == QLineEdit::Password ? u"secret"_s : u"ann"_s);
+                }
+                boxes.constLast()->accept();
+            }
+        });
+        person.start(20);
+        view->reload(false);
+        EXPECT_TITLE(view, u"private"_s);
+        QVERIFY(reloaded.isValid());
+        QCOMPARE(atOnce, 1);
+        QCOMPARE(failures.size(), 0);
     }
 
     void foldersAreUploadedOnlyAfterAQuestion()

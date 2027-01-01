@@ -140,6 +140,10 @@ QString didNotLoad(const ServiceState& state, const QString& name)
     {
         return QStringLiteral("The site keeps sending the page in circles. Signing in again often helps.");
     }
+    if (state.reason == LoadFailure::Refused)
+    {
+        return QStringLiteral("The site has refused this page. It may still open in your own browser.");
+    }
     if (state.reason == LoadFailure::NoRoom)
     {
         return about(QStringLiteral("There is no room on the disk to open "), name, QStringLiteral(". It needs %1.").arg(state.error));

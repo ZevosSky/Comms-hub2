@@ -21,7 +21,8 @@ opened the public sign-in pages of some services. Nobody has signed in to a real
   screen on Wayland. Only a new release renews the web engine. It calls itself Chrome 140, which Slack refuses as too old. So apps at Slack's
   own address, and no others, are told the version of the engine's security fixes. Then its sign-in page comes (tried without an account), but
   Slack can refuse it any day. Discord has refused the engine under either name with "Temporary Network Error", where Chrome and Firefox got its
-  sign-in page. That was on GitHub's machines; nobody has tried it at home yet. If it happens to you, use Discord in your browser or its own program.
+  sign-in page. That was on GitHub's machines; nobody has tried it at home yet. If it happens to you, Comms Hub says that the site has refused the
+  page and offers to open it in your own browser.
 - **Sign in once to each app,** and keep the program you use now until that has worked. Have your second factors and Messenger's PIN at hand, and expect
   mails about a new device.
 - **An app that sleeps sends no alerts.** It falls asleep ten minutes after you have gone to another app, and after a start of Comms Hub it sends none
@@ -341,7 +342,9 @@ Its limits:
   it. Logging out and shutting down do not ask, except perhaps on KDE Plasma with Wayland, which may close the window like you
   would.
 - **A page that did not load** is tried again by itself: soon when there is no connection, otherwise every ten minutes, and
-  within seconds when the network is back or the PC wakes up. A page that hangs is replaced when you press Reload or Home.
+  within seconds when the network is back or the PC wakes up. One that the site has refused is tried only then, or when you open the
+  app again or press "Try again now". After that button you see what the site itself shows. A page that hangs is replaced when you
+  press Reload or Home.
 - **Reload** asks first when the page came from a form, such as an order or a payment, because that would be sent again. A
   form that got no answer is not sent again by Reload, and the app never sends one again by itself. (On Windows "Refresh" in
   the right-click menu is Edge's own.)

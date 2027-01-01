@@ -49,9 +49,10 @@ struct GuestState
     bool holdsSomething() const { return draft || captures > 0 || sending || vetoesUnload; }
 };
 
-/** InUse: another program has the files of the app's sign-in, so there is no page yet. NoRoom, Damaged and NoKey: the profile is kept
- *  encrypted and does not come back. With NoRoom the message is what it needs, such as "1.2 GB", with the other two there is none. */
-enum class LoadFailure { Network, Certificate, Redirects, InUse, NoRoom, Damaged, NoKey, Other };
+/** Refused: the site has answered with error 403, see refused(). InUse: another program has the files of the app's sign-in, so there is
+ *  no page yet. NoRoom, Damaged and NoKey: the profile is kept encrypted and does not come back. With NoRoom the message is what it
+ *  needs, such as "1.2 GB", with the other two there is none. */
+enum class LoadFailure { Network, Certificate, Redirects, Refused, InUse, NoRoom, Damaged, NoKey, Other };
 
 /** Why a download did not get to its end. */
 enum class DownloadProblem { Unknown, ConnectionLost, DiskFull, NotWritable };
@@ -204,6 +205,11 @@ signals:
     void loadingChanged(bool loading);
     void historyChanged();
     void loadFailed(hub::LoadFailure kind, const QString& message);
+    /**
+     * The document that is there came with error 403 some seconds ago, is still there, and has nothing on it to use. It is a page like any
+     * other and stays. One with nothing in it at all has not loaded: loadFailed().
+     */
+    void refused();
     void formHeld(bool bypassCache);                  ///< reload() has stopped: it would send a form again, perhaps an order.
     void rendererGone(const QString& reason);         ///< Crashed or killed. The view is dead; replace it.
     void audibleChanged(bool audible);

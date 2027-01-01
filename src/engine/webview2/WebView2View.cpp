@@ -170,6 +170,12 @@ int qtKeyFor(UINT virtualKey, UINT scanCode, bool shift)
     return character > 0x20 ? character : 0;
 }
 
+/** What the server answered the page with, or 0. */
+int httpStatusOf(ICoreWebView2NavigationCompletedEventArgs* args)
+{
+    return readValue(queryAs<ICoreWebView2NavigationCompletedEventArgs2>(args).get(), &ICoreWebView2NavigationCompletedEventArgs2::get_HttpStatusCode, 0);
+}
+
 QString readGuestScript()
 {
     QFile file(u":/guest.js"_s);
@@ -183,9 +189,11 @@ QString readGuestScript()
 View::View(std::shared_ptr<Runtime> runtime, QString profile, const Service& service, WebViewDelegate& delegate)
     : m_runtime(std::move(runtime)), m_profile(std::move(profile)), m_name(service.name), m_userAgent(service.userAgent), m_builtIn(service.builtIn),
       m_delegate(delegate), m_host(new Host(Host::Kind::Embedded)), m_signIn(service),
-      m_messages(messagePage(service.name), [] { return static_cast<qint64>(GetTickCount64()); }), m_ground(makeGround())
+      m_messages(messagePage(service.name), [] { return static_cast<qint64>(GetTickCount64()); }), m_ground(makeGround()),
+      m_refusal(new RefusalWatch(asker(), this))
 {
     watch(m_host);
+    connect(m_refusal, &RefusalWatch::refused, this, &WebView::refused);
     m_creationTimer.setSingleShot(true);
     m_creationTimer.setInterval(CreationTimeoutMs);
     // A controller that still arrives after this is closed by ProfileKeeper.
@@ -519,11 +527,16 @@ PageGround* View::makeGround()
         const auto part = [](int value) { return static_cast<BYTE>(value); };
         m_controller->put_DefaultBackgroundColor({ 255, part(ground.red()), part(ground.green()), part(ground.blue()) });
     };
-    page.ask = [this](const QString& script, std::function<void(int)> answer)
+    page.ask = asker();
+    return new PageGround(std::move(page), this);
+}
+
+RefusalWatch::Ask View::asker()
+{
+    return [this](const QString& script, std::function<void(int)> answer)
     {
         m_frames.run(script, [answer = std::move(answer)](const QJsonValue& value) { answer(value.toInt()); });
     };
-    return new PageGround(std::move(page), this);
 }
 
 /** The profile did not come back from where it is kept encrypted. */
@@ -903,6 +916,7 @@ void View::onNavigationStarting(ICoreWebView2NavigationStartingEventArgs* borrow
     m_becameDownload = false;
     m_isErrorPage = false;
     m_isLeaving = true;
+    m_refusal->setLoading();
     setLoading(true);
 }
 
@@ -966,6 +980,7 @@ void View::onContentLoading(ICoreWebView2ContentLoadingEventArgs* args)
     m_isErrorPage = readFlag(args, &ICoreWebView2ContentLoadingEventArgs::get_IsErrorPage);
     if (m_isErrorPage) { return; }
     m_failedUrl.clear();
+    m_refusal->forget();
     m_ground->setCommitted();
     const QPointer<View> self(this);
     updateUrl();
@@ -979,8 +994,16 @@ void View::onNavigationCompleted(ICoreWebView2NavigationCompletedEventArgs* args
     m_isLeaving = false;
     m_appTarget.clear();
     const std::optional<Failure> failure = m_becameDownload ? std::nullopt : failureOf(args);
-    if (failure) { m_failedUrl = m_navigationUrl; }
-    else { m_ground->setLoaded(); }
+    if (failure)
+    {
+        m_failedUrl = m_navigationUrl;
+        m_refusal->forget();
+    }
+    else
+    {
+        m_ground->setLoaded();
+        m_refusal->setLoaded(m_becameDownload ? 0 : httpStatusOf(args));
+    }
     const QPointer<View> self(this);
     setLoading(false);
     if (self && failure) { emit loadFailed(failure->kind, failure->message); }
@@ -991,11 +1014,14 @@ std::optional<View::Failure> View::failureOf(ICoreWebView2NavigationCompletedEve
     if (readFlag(args, &ICoreWebView2NavigationCompletedEventArgs::get_IsSuccess)) { return std::nullopt; }
     // The server answered, if only with its own error page. That page is on screen, so nothing failed to load. Without one it
     // sent only the number.
-    const auto details = queryAs<ICoreWebView2NavigationCompletedEventArgs2>(args);
-    const int http = readValue(details.get(), &ICoreWebView2NavigationCompletedEventArgs2::get_HttpStatusCode, 0);
+    const int http = httpStatusOf(args);
     const auto status = readValue(args, &ICoreWebView2NavigationCompletedEventArgs::get_WebErrorStatus,
                                   COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN);
-    if (http >= 400 && m_isErrorPage) { return Failure { LoadFailure::Other, u"The site answered with error %1 and nothing else."_s.arg(http) }; }
+    if (http >= 400 && m_isErrorPage)
+    {
+        const LoadFailure kind = http == RefusalWatch::Refused ? LoadFailure::Refused : LoadFailure::Other;
+        return Failure { kind, u"The site answered with error %1 and nothing else."_s.arg(http) };
+    }
     if (http >= 400 || (http > 0 && status == COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN)) { return std::nullopt; }
     switch (status)
     {

@@ -1036,7 +1036,7 @@ private slots:
         }
     }
 
-    /** What an app's page says when it did not load, beside the open panel in a small window. */
+    /** What an app's page says when it did not load, beside the open panel in a small window and in the dock. */
     void aStateIsWholeInANarrowWindow_data() { pictures_data(); }
     void aStateIsWholeInANarrowWindow()
     {
@@ -1048,27 +1048,54 @@ private slots:
             use(appearance, theme);
             Shell shell(false, { 800, 640 });
             MainWindow* window = shell.window.get();
-            window->showPlaceholder({ .title = QStringLiteral("Can't reach A rather long name of an app"), .body = QStringLiteral("The address was not found. Check your connection, then try again."),
+            PagePlaceholder content { .title = QStringLiteral("Can't reach A rather long name of an app"), .body = QStringLiteral("The address was not found. Check your connection, then try again."),
                                       .offer = PagePlaceholder::Offer::Retry, .error = QStringLiteral("ERR_NAME_NOT_RESOLVED"),
-                                      .address = QStringLiteral("https://mail.example.com/mail/u/0/#inbox"), .service = preview::sample().services.constFirst().service });
+                                      .address = QStringLiteral("https://mail.example.com/mail/u/0/#inbox"), .service = preview::sample().services.constFirst().service };
+            window->showPlaceholder(content);
             if (!window->isSidebarOpen()) { click(buttonNamed(window, QStringLiteral("Settings"))); }
             QTest::qWait(500);
             QVERIFY(window->isSidebarOpen());
-            auto* const state = window->findChild<PageStateView*>();
-            QVERIFY(state);
-            auto* const area = state->findChild<QScrollArea*>();
-            QCOMPARE(area->widget()->width(), area->viewport()->width()); // It can only be scrolled up and down.
-            for (const QWidget* one : state->findChildren<QWidget*>())
-            {
-                const auto* const button = qobject_cast<const QAbstractButton*>(one);
-                if (!one->isVisible() || !(button || qobject_cast<const Label*>(one))) { continue; }
-                const QRect place(one->mapTo(area->widget(), QPoint()), one->size());
-                const QString what = QStringLiteral("%1: %2").arg(scale).arg(button ? button->text() : static_cast<const Label*>(one)->text());
-                QVERIFY2(area->widget()->rect().contains(place), qPrintable(what));
-                if (button) { QVERIFY2(one->width() >= one->sizeHint().width(), qPrintable(what)); }
-                else { QVERIFY2(one->height() >= one->heightForWidth(one->width()), qPrintable(what)); }
-            }
+            checkState(window);
+
+            ServiceState refused;
+            refused.reason = LoadFailure::Refused;
+            refused.error = QStringLiteral("The site answered with error 403.");
+            content.title = QStringLiteral("A rather long name of an app didn't load");
+            content.body = words::didNotLoad(refused, QStringLiteral("A rather long name of an app"));
+            content.error = refused.error;
+            window->showPlaceholder(content);
+            QTest::qWait(50);
+            checkState(window);
+            shoot(window, QStringLiteral("refused-%1-%2").arg(QLatin1String(QTest::currentDataTag())).arg(int(scale * 100)));
+            Dock dock;
+            dock.dock->showPlaceholder(content);
+            dock.dock->setActive(true);
+            QTRY_VERIFY(topLevel(Bubble) && topLevel(Bubble)->findChild<PageStateView*>());
+            QTest::qWait(300);
+            checkState(topLevel(Bubble));
+            shoot(topLevel(Bubble), QStringLiteral("refused-dock-%1-%2").arg(QLatin1String(QTest::currentDataTag())).arg(int(scale * 100)));
         }
+    }
+
+    /** Every word and both buttons of it have their room. */
+    static void checkState(const QWidget* window)
+    {
+        auto* const state = window->findChild<PageStateView*>();
+        QVERIFY(state);
+        auto* const area = state->findChild<QScrollArea*>();
+        QCOMPARE(area->widget()->width(), area->viewport()->width()); // It can only be scrolled up and down.
+        int buttons = 0;
+        for (const QWidget* one : state->findChildren<QWidget*>())
+        {
+            const auto* const button = qobject_cast<const QAbstractButton*>(one);
+            if (!one->isVisible() || !(button || qobject_cast<const Label*>(one))) { continue; }
+            const QRect place(one->mapTo(area->widget(), QPoint()), one->size());
+            const QString what = QStringLiteral("%1 px: %2").arg(state->width()).arg(button ? button->text() : static_cast<const Label*>(one)->text());
+            QVERIFY2(area->widget()->rect().contains(place), qPrintable(what));
+            if (button) { ++buttons; QVERIFY2(one->width() >= one->sizeHint().width(), qPrintable(what)); }
+            else { QVERIFY2(one->height() >= one->heightForWidth(one->width()), qPrintable(what)); }
+        }
+        QCOMPARE(buttons, 2);
     }
 
     void reducedMotionArrivesAtOnce()

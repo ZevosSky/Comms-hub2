@@ -105,6 +105,9 @@ struct ServiceManager::Entry
     QUrl landing;
     bool landingOpen = false;         ///< The next document committed is where the home address landed.
     QUrl openStep;                    ///< The first address on the way there that is not encrypted.
+    bool firstDue = false;            ///< The next document committed is the app's first one, or that once more.
+    bool isFirst = false;             ///< This one is, and it is on the app's own site.
+    bool refusalRead = false;         ///< The user knows that the site refuses it, and has tried again. Now he sees what the site says itself.
     bool startedOver = false;         ///< See mayStartOver(): that is done once per address.
     std::optional<qint64> signedOutAt; ///< Since when the page has been a sign-in page. Kept while the app sleeps.
     bool signingIn = false;           ///< It is on another site since a sign-in page, perhaps on the sign-in page of a company.
@@ -345,6 +348,9 @@ struct ServiceManager::Private
         entry.blank = true;
         entry.committed = false;
         entry.landingOpen = false;
+        entry.firstDue = false;
+        entry.isFirst = false;
+        entry.refusalRead = false;
         entry.unanswered = false;
         entry.askedAt.reset();
         entry.captureUntil = 0;
@@ -361,10 +367,11 @@ struct ServiceManager::Private
     /** The next page opens where this one was. */
     void closePage(Entry& entry)
     {
+        const bool isRefused = entry.reason == LoadFailure::Refused;
         clearFailure(entry);
         dropView(entry);
         // Addresses of sign-in pages expire. The home address leads to a fresh one, or into the app.
-        if (entry.signedOutAt || entry.signingIn) { entry.lastUrl = entry.service.url; }
+        if (entry.signedOutAt || entry.signingIn || isRefused) { entry.lastUrl = entry.service.url; }
     }
 
     void putToSleep(Entry& entry, bool manual)
@@ -420,15 +427,31 @@ struct ServiceManager::Private
         entry.woken = false; // Not that the user would know of.
     }
 
+    /**
+     * Forgets why the page is not there, before another attempt. True: it is there, but the site has refused the browser with it. It
+     * came from no form, so a reload does no harm, and to load its address may be no more than a jump within it. Where the home address
+     * has led to another one, only the home address can lead somewhere else the next time.
+     */
+    bool tryAgain(Entry& entry, bool byUser)
+    {
+        const bool isRefused = entry.reason == LoadFailure::Refused;
+        clearFailure(entry);
+        if (!isRefused) { return false; }
+        const bool isHome = entry.lastUrl.matches(homeOf(entry), QUrl::RemoveFragment);
+        entry.lastUrl = homeOf(entry);
+        entry.firstDue = true;
+        entry.refusalRead = entry.refusalRead || byUser;
+        return isHome && entry.committed;
+    }
+
     void retry(Entry& entry)
     {
         entry.retryAt.reset();
         if (!entry.service.enabled || entry.failure == Entry::Failure::None) { return; }
         if (entry.view)
         {
-            clearFailure(entry);
-            // Never a reload: that would send a form again, such as a payment, and nobody has asked for it.
-            entry.navigation = Entry::Navigation::Load;
+            // Seldom a reload: that would send a form again, such as a payment, and nobody has asked for it.
+            entry.navigation = tryAgain(entry, false) ? Entry::Navigation::Reload : Entry::Navigation::Load;
         }
         else if (wantsLoaded(entry))
         {
@@ -554,6 +577,7 @@ struct ServiceManager::Private
             // Nothing had run in this view before, so only the server can have redirected the home address.
             if (entry.landingOpen && url::isLanding(address, entry.service, entry.openStep)) { entry.landing = address; }
             entry.landingOpen = false;
+            entry.isFirst = std::exchange(entry.firstDue, false) && url::isOwned(address, entry.service, entry.landing);
             addressChanged(entry, address);
             // An engine's own blank or error page is no sign that the app is back, and there is nothing in it to reload.
             entry.committed = true;
@@ -580,6 +604,8 @@ struct ServiceManager::Private
         fail(entry, network ? Entry::Failure::Network : Entry::Failure::Load, message);
         entry.reason = kind;
         entry.blank = true;
+        // That is the site's own word, and to ask every ten minutes does not change it.
+        if (kind == LoadFailure::Refused) { entry.retryAt.reset(); return; }
         if (!network && kind != LoadFailure::InUse) { entry.retryAt = clock() + OtherRetryDelayMs; return; }
         const auto attempt = std::min<std::size_t>(static_cast<std::size_t>(entry.retryAttempt), NetworkRetryDelaysMs.size() - 1);
         entry.retryAt = clock() + NetworkRetryDelaysMs[attempt];
@@ -640,7 +666,7 @@ struct ServiceManager::Private
         listen(entry, &WebView::loadingChanged, [this](Entry& current, bool loading)
         {
             current.loading = loading;
-            if (loading) { return; }
+            if (loading) { current.isFirst = false; return; }
             current.zoomDue = true;
             if (current.blank) { endBlank(current); }
             if (isActive(current)) { endWait(); }
@@ -648,13 +674,22 @@ struct ServiceManager::Private
         listen(entry, &WebView::navigating, [](Entry& current, const QUrl& address)
         {
             if (current.landingOpen && current.openStep.isEmpty() && address.scheme() == "http"_L1) { current.openStep = address; }
+            // Two loads can be told as one, without a new beginning and a new document, when the second begins before the end of the first.
+            if (!current.firstDue) { current.isFirst = false; }
         });
         listen(entry, &WebView::urlChanged, [this](Entry& current, const QUrl& address) { addressChanged(current, address); });
         listen(entry, &WebView::historyChanged, [](Entry&) {});
         listen(entry, &WebView::navigationCommitted, [this](Entry& current, const QUrl& address) { documentReplaced(current, address); });
         listen(entry, &WebView::loadFailed, [this](Entry& current, LoadFailure kind, const QString& message)
         {
-            loadFailed(current, kind, message);
+            // Without a page there is no document either, and the one before it has nothing to do with this.
+            const bool isOther = kind == LoadFailure::Refused && !current.isFirst && !current.firstDue;
+            loadFailed(current, isOther ? LoadFailure::Other : kind, message);
+        });
+        // Deeper in an app it is one page that the user may not see, and the site says so itself.
+        listen(entry, &WebView::refused, [this](Entry& current)
+        {
+            if (current.isFirst && !current.refusalRead) { loadFailed(current, LoadFailure::Refused, u"The site answered with error 403."_s); }
         });
         listen(entry, &WebView::rendererGone, [this](Entry& current, const QString& reason) { rendererGone(current, reason); });
         listen(entry, &WebView::audibleChanged, [this](Entry& current, bool audible)
@@ -809,6 +844,7 @@ struct ServiceManager::Private
         entry->zoomDue = true;
         entry->navigation = Entry::Navigation::Load;
         entry->landingOpen = entry->lastUrl == homeOf(*entry);
+        entry->firstDue = entry->landingOpen;
         entry->openStep.clear();
         listenTo(*entry);
         schedule(*entry);
@@ -1072,11 +1108,12 @@ void ServiceManager::reload(const QString& id, bool bypassCache)
 {
     Entry* const entry = d->find(id);
     if (!entry || (!entry->view && !d->isActive(*entry))) { return; }
-    d->clearFailure(*entry);
+    const bool isRefused = entry->reason == LoadFailure::Refused;
+    const bool isThere = d->tryAgain(*entry, true);
     entry->retryAttempt = 0;
     entry->crashes.clear();
     if (!entry->view) { d->ensure(*entry); }
-    else if (!entry->committed) { entry->navigation = Entry::Navigation::Load; }
+    else if (!entry->committed || (isRefused && !isThere)) { entry->navigation = Entry::Navigation::Load; }
     else
     {
         entry->navigation = bypassCache ? Entry::Navigation::HardReload : Entry::Navigation::Reload;
@@ -1089,12 +1126,12 @@ void ServiceManager::goHome()
 {
     Entry* const entry = d->find(d->activeId);
     if (!entry || !url::isWeb(entry->service.url)) { return; }
-    d->clearFailure(*entry);
+    const bool isThere = d->tryAgain(*entry, true);
     entry->lastUrl = Private::homeOf(*entry);
     if (!entry->view) { d->ensure(*entry); }
     else
     {
-        entry->navigation = Entry::Navigation::Load;
+        entry->navigation = isThere ? Entry::Navigation::Reload : Entry::Navigation::Load;
         entry->checkDue = entry->committed && entry->check == 0;
     }
     d->settle();

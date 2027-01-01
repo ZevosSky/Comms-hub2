@@ -205,6 +205,13 @@ private slots:
     void noRetryIsAReload();
     void aProfileInUseIsTriedAgainSoon();
     void otherFailuresAreRetriedEveryTenMinutes();
+    void aRefusedBrowserIsSaidOfTheFirstPageAlone();
+    void aRefusalIsNotTriedAgainByItself();
+    void whoTriesARefusedPageAgainSeesItself();
+    void aRefusedAppIsAskedForAtItsAddress_data();
+    void aRefusedAppIsAskedForAtItsAddress();
+    void aRefusedAppWakesAtItsAddress();
+    void anEmptyRefusalIsSaidAtOnce();
     void retryFailedTriesEveryFailedPage();
     void aNetworkThatComesAndGoesDoesNotHurryPages();
     void onlyConnectionProblemsCountAsOffline();
@@ -1454,6 +1461,203 @@ void LifecycleTest::otherFailuresAreRetriedEveryTenMinutes()
     page->reportFailure(LoadFailure::Certificate, u"Bad certificate"_s);
     h.manager->reloadActive(true);
     QCOMPARE(page->hardReloads, 1);
+}
+
+void LifecycleTest::aRefusedBrowserIsSaidOfTheFirstPageAlone()
+{
+    const auto isRefused = [](const Harness& h, const QString& id = u"a"_s)
+    {
+        const ServiceState state = h.manager->state(id);
+        return state.status == ServiceStatus::Error && state.reason == LoadFailure::Refused && !state.offline;
+    };
+    {
+        Harness h({ makeService(u"a"_s) });
+        h.view(u"a"_s)->reportCommit(Home);
+        QVERIFY(h.manager->activeView());
+        h.view(u"a"_s)->reportRefusal();
+        QVERIFY(isRefused(h));
+        QCOMPARE(h.manager->state(u"a"_s).error, u"The site answered with error 403."_s);
+        QVERIFY(!h.manager->activeView());                  // So that it is read.
+        // The check has passed after all.
+        h.view(u"a"_s)->reportLoading(true);
+        h.view(u"a"_s)->reportCommit(Home);
+        QVERIFY(h.manager->activeView());
+        QCOMPARE(h.manager->state(u"a"_s).error, QString());
+        h.view(u"a"_s)->reportRefusal();                    // That one is no longer the first.
+        QCOMPARE(h.status(u"a"_s), ServiceStatus::Active);
+    }
+    {
+        Harness h({ makeService(u"a"_s) });
+        h.view(u"a"_s)->reportCommit(QUrl(u"https://mail.example.com/login"_s)); // Where the site has sent it.
+        h.view(u"a"_s)->reportRefusal();
+        QVERIFY(isRefused(h));
+    }
+    {
+        Harness h({ makeService(u"a"_s) });
+        h.view(u"a"_s)->reportCommit(SignIn);               // Another site's.
+        h.view(u"a"_s)->reportRefusal();
+        QCOMPARE(h.status(u"a"_s), ServiceStatus::Active);
+    }
+    {
+        Harness h({ makeService(u"a"_s) });
+        h.view(u"a"_s)->reportCommit(Home);
+        h.view(u"a"_s)->reportLoading(true);
+        h.view(u"a"_s)->reportCommit(QUrl(u"https://mail.example.com/admin"_s));
+        h.view(u"a"_s)->reportRefusal();
+        QCOMPARE(h.status(u"a"_s), ServiceStatus::Active);
+    }
+    {
+        // The same before the first page has loaded to its end: an engine can take both for one load.
+        Harness h({ makeService(u"a"_s) });
+        h.view(u"a"_s)->reportLoading(true);
+        h.view(u"a"_s)->reportCommit(Home);
+        h.view(u"a"_s)->reportNavigating(QUrl(u"https://mail.example.com/admin"_s));
+        h.view(u"a"_s)->reportLoading(false);
+        h.view(u"a"_s)->reportRefusal();
+        QCOMPARE(h.status(u"a"_s), ServiceStatus::Active);
+    }
+    {
+        // Nor the page at which an app wakes up, if that is another one.
+        Background h;
+        h.a()->reportUrl(QUrl(u"https://mail.example.com/deep"_s));
+        h.advance(10 * Minute);
+        QVERIFY(h.asleep(u"a"_s));
+        h.select(u"a"_s);
+        h.a()->reportCommit(QUrl(u"https://mail.example.com/deep"_s));
+        h.a()->reportRefusal();
+        QCOMPARE(h.status(u"a"_s), ServiceStatus::Active);
+    }
+    {
+        Harness h({ makeService(u"a"_s) });
+        h.view(u"a"_s)->reportFailure(LoadFailure::Network, u"No connection"_s); // And nothing has come yet.
+        h.advance(Minute);
+        h.view(u"a"_s)->reportCommit(Home);
+        h.view(u"a"_s)->reportRefusal();
+        QVERIFY(isRefused(h));
+    }
+}
+
+void LifecycleTest::aRefusalIsNotTriedAgainByItself()
+{
+    Harness h({ makeService(u"a"_s), makeService(u"b"_s) });
+    FakeWebView* const page = h.view(u"a"_s);
+    const auto refuse = [&]
+    {
+        page->reportLoading(true);
+        page->reportCommit(Home);
+        page->reportRefusal();
+        return h.manager->state(u"a"_s).reason == LoadFailure::Refused;
+    };
+    QVERIFY(refuse());
+    QVERIFY(h.manager->state(u"a"_s).givenUp);
+    h.advance(60 * Minute);
+    QCOMPARE(page->loads.size(), 1);
+    QCOMPARE(page->reloads, 0);
+
+    // But when the computer has just woken, and when the app is opened again. Never with load(): with a part after '#' that is a jump within the page.
+    h.manager->retryFailed();
+    QCOMPARE(page->reloads, 1);
+    QCOMPARE(h.manager->state(u"a"_s).reason, LoadFailure::Other);
+    QVERIFY(refuse());                                      // It is its first page still.
+    h.select(u"b"_s);
+    h.select(u"a"_s);
+    QCOMPARE(page->reloads, 2);
+    QVERIFY(refuse());
+    QCOMPARE(page->loads.size(), 1);
+}
+
+/** It may have a link that helps, or the words of a company's filter. */
+void LifecycleTest::whoTriesARefusedPageAgainSeesItself()
+{
+    for (const bool isHome : { true, false })
+    {
+        Harness h({ makeService(u"a"_s), makeService(u"b"_s) });
+        const auto refuse = [&]
+        {
+            h.view(u"a"_s)->reportLoading(true);
+            h.view(u"a"_s)->reportCommit(Home);
+            h.view(u"a"_s)->reportRefusal();
+            return h.manager->state(u"a"_s).reason == LoadFailure::Refused;
+        };
+        QVERIFY(refuse());
+        if (isHome) { h.manager->goHome(); }
+        else { h.manager->reloadActive(false); }
+        QCOMPARE(h.view(u"a"_s)->reloads, 1);
+        QCOMPARE(h.view(u"a"_s)->loads.size(), 1);
+        QVERIFY(!refuse());
+        QVERIFY(h.manager->activeView());
+        h.manager->reloadActive(false);
+        QVERIFY(!refuse());
+
+        // After a sleep nobody remembers.
+        h.select(u"b"_s);
+        h.advance(10 * Minute);
+        QVERIFY(!h.manager->view(u"a"_s));
+        h.select(u"a"_s);
+        QVERIFY(refuse());
+    }
+}
+
+void LifecycleTest::aRefusedAppIsAskedForAtItsAddress_data()
+{
+    QTest::addColumn<std::function<void(ServiceManager&)>>("again");
+    const auto row = [](const char* name, std::function<void(ServiceManager&)> again) { QTest::newRow(name) << std::move(again); };
+    row("try again", [](ServiceManager& manager) { manager.reloadActive(false); });
+    row("home", [](ServiceManager& manager) { manager.goHome(); });
+    row("the network is back", [](ServiceManager& manager) { manager.retryFailed(); });
+}
+/** The address has led to a page that refuses everybody. */
+void LifecycleTest::aRefusedAppIsAskedForAtItsAddress()
+{
+    QFETCH(const std::function<void(ServiceManager&)>, again);
+    Harness h({ makeService(u"a"_s) });
+    FakeWebView* const page = h.view(u"a"_s);
+    page->reportCommit(QUrl(u"https://mail.example.com/blocked"_s));
+    page->reportRefusal();
+    QCOMPARE(h.manager->state(u"a"_s).reason, LoadFailure::Refused);
+    again(*h.manager);
+    QCOMPARE(page->loads, QList<QUrl>({ Home, Home }));
+    QCOMPARE(page->reloads, 0);
+}
+
+void LifecycleTest::aRefusedAppWakesAtItsAddress()
+{
+    Harness h({ makeService(u"a"_s), makeService(u"b"_s) });
+    h.view(u"a"_s)->reportCommit(QUrl(u"https://mail.example.com/start"_s));
+    h.view(u"a"_s)->reportRefusal();
+    h.select(u"b"_s);
+    h.advance(10 * Minute);
+    QVERIFY(!h.manager->view(u"a"_s));
+    h.select(u"a"_s);
+    QCOMPARE(h.view(u"a"_s)->loads, QList<QUrl> { Home });
+    h.view(u"a"_s)->reportCommit(QUrl(u"https://mail.example.com/start"_s));
+    h.view(u"a"_s)->reportRefusal();
+    QCOMPARE(h.manager->state(u"a"_s).reason, LoadFailure::Refused);
+}
+
+/** One engine has a document for it, and the other none. */
+void LifecycleTest::anEmptyRefusalIsSaidAtOnce()
+{
+    const QString words = u"The site answered with error 403 and nothing else."_s;
+    for (const bool hasDocument : { true, false })
+    {
+        Harness h({ makeService(u"a"_s) });
+        FakeWebView* const page = h.view(u"a"_s);
+        if (hasDocument) { page->reportCommit(Home); }
+        page->reportFailure(LoadFailure::Refused, words);
+        QCOMPARE(h.manager->state(u"a"_s).reason, LoadFailure::Refused);
+        QCOMPARE(h.manager->state(u"a"_s).error, words);
+
+        // Deeper it is a page that did not load, like any other.
+        h.manager->reloadActive(false);
+        page->reportCommit(Home);
+        page->reportLoading(true);
+        if (hasDocument) { page->reportCommit(QUrl(u"https://mail.example.com/admin"_s)); }
+        page->reportFailure(LoadFailure::Refused, words);
+        QCOMPARE(h.manager->state(u"a"_s).reason, LoadFailure::Other);
+        QCOMPARE(h.manager->state(u"a"_s).error, words);
+        QVERIFY(!h.manager->state(u"a"_s).givenUp);
+    }
 }
 
 void LifecycleTest::retryFailedTriesEveryFailedPage()

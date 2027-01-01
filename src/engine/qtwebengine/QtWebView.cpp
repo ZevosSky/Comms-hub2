@@ -190,12 +190,21 @@ protected:
     }
 };
 
+/** For scripts that end with a number. */
+auto askerOf(LivePage& live)
+{
+    return [&live](const QString& script, std::function<void(int)> answer)
+    {
+        live.page().runJavaScript(script, QWebEngineScript::ApplicationWorld, [answer = std::move(answer)](const QVariant& number) { answer(number.toInt()); });
+    };
+}
+
 } // namespace
 
 QtWebView::QtWebView(std::shared_ptr<ProfileHost> profile, const Service& service, WebViewDelegate& delegate)
     : m_delegate(delegate),
       m_live(std::make_unique<LivePage>(std::move(profile), *this, delegate, service.name)),
-      m_async(std::make_unique<QObject>()), m_ground(makeGround()), m_signInWatch(service)
+      m_async(std::make_unique<QObject>()), m_ground(makeGround()), m_refusal(makeRefusalWatch()), m_signInWatch(service)
 {
     m_clock.start();
     connectPage();
@@ -230,10 +239,7 @@ PageGround* QtWebView::makeGround()
         live->setGround(ground);
         cover->setShown(!drawn);
     };
-    page.ask = [live = m_live.get()](const QString& script, std::function<void(int)> answer)
-    {
-        live->page().runJavaScript(script, QWebEngineScript::ApplicationWorld, [answer = std::move(answer)](const QVariant& drawn) { answer(drawn.toInt()); });
-    };
+    page.ask = askerOf(*m_live);
     auto* ground = new PageGround(std::move(page), m_async.get());
     ground->setVisible(m_live->page().isVisible());
     connect(&m_live->page(), &QWebEnginePage::visibleChanged, ground, [ground, live = m_live.get()](bool visible)
@@ -245,6 +251,13 @@ PageGround* QtWebView::makeGround()
         if (visible && live->view().gate().repaint()) { ground->setKept(); }
     });
     return ground;
+}
+
+RefusalWatch* QtWebView::makeRefusalWatch()
+{
+    auto* watch = new RefusalWatch(askerOf(*m_live), m_async.get());
+    connect(watch, &RefusalWatch::refused, this, &WebView::refused);
+    return watch;
 }
 
 void QtWebView::connectPage()
@@ -417,6 +430,7 @@ void QtWebView::handleLoading(const QWebEngineLoadingInfo& info)
         m_failure.reset();
         m_commitPending = true;
         m_certificateRefused = false;
+        m_refusal->setLoading();
         emit loadingChanged(true);
         return;
     }
@@ -427,15 +441,18 @@ void QtWebView::handleLoading(const QWebEngineLoadingInfo& info)
                        || info.errorDomain() == QWebEngineLoadingInfo::HttpStatusCodeDomain;
     if (answered || wasAborted(info))
     {
+        const int status = !answered ? 0 : info.status() == QWebEngineLoadingInfo::LoadFailedStatus ? info.errorCode() : 200;
         if (answered) { m_ground->setLoaded(); commit(); }
         else { m_commitPending = false; } // The old page stays.
+        if (self) { m_refusal->setLoaded(status); }
         const std::optional<Failure> stays = self ? std::exchange(m_failureHeld, std::nullopt) : std::nullopt;
         if (self) { emit loadingChanged(false); }
         if (self && stays) { fail(*stays); }
-        if (self && answered && info.status() == QWebEngineLoadingInfo::LoadFailedStatus) { checkErrorPage(info.errorCode()); }
+        if (self && status >= 400) { checkErrorPage(status); }
         return;
     }
     m_commitPending = false;
+    m_refusal->forget();
     const LoadFailure kind = m_certificateRefused ? LoadFailure::Certificate : failureKind(info);
     const QString message = info.errorString();
     emit loadingChanged(false);
@@ -456,7 +473,9 @@ void QtWebView::checkErrorPage(int status)
         [context = QPointer(m_async.get()), this, status, document = m_document](const QVariant& isEmpty)
         {
             if (!context || m_document != document || m_loading || !isEmpty.toBool()) { return; }
-            fail({ LoadFailure::Other, u"The site answered with error %1 and nothing else."_s.arg(status) });
+            const LoadFailure kind = status == RefusalWatch::Refused ? LoadFailure::Refused : LoadFailure::Other;
+            m_refusal->forget();
+            fail({ kind, u"The site answered with error %1 and nothing else."_s.arg(status) });
         });
 }
 
@@ -474,6 +493,7 @@ void QtWebView::commit()
     if (!m_commitPending) { return; }
     m_commitPending = false;
     ++m_document;
+    m_refusal->forget();
     m_live->noteCommit();
     // No signal tells it of a page that a site has opened in a window already on screen: the engine makes that one visible itself.
     m_ground->setVisible(m_live->page().isVisible());

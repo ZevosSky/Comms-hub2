@@ -12,6 +12,7 @@
 #include "core/ServiceManager.h"
 #include "engine/Engine.h"
 #include "engine/WebView.h"
+#include "engine/common/RefusalWatch.h"
 
 #include <QAbstractItemModel>
 #include <QApplication>
@@ -2392,12 +2393,178 @@ private slots:
             QCOMPARE(failed.constFirst().at(0).value<LoadFailure>(), LoadFailure::Other);
             QVERIFY(failed.constFirst().at(1).toString().contains(u"503"_s));
         }
+        // Error 403 is told apart, and told once.
+        const QScopedValueRollback wait(RefusalWatch::waitMs, 300);
+        QSignalSpy refused(view.view.get(), &WebView::refused);
+        m_site->answer(u"/refused"_s, "HTTP/1.1 403 Forbidden\r\nContent-Type: text/html\r\n", {});
+        failed.clear();
+        view->load(m_site->url(u"/refused"_s));
+        QTRY_COMPARE(failed.size(), 1);
+        QTest::qWait(800);
+        QCOMPARE(failed.size() + refused.size(), 1);
+        QCOMPARE(failed.constFirst().at(0).value<LoadFailure>(), LoadFailure::Refused);
+        QVERIFY(failed.constFirst().at(1).toString().contains(u"403"_s));
         // An answer that comes late is not about the next page.
         LOAD(view, m_site->url(u"/nothing"_s));
         LOAD(view, m_site->url(u"/sorry"_s));
         failed.clear();
         QTest::qWait(300);
         QCOMPARE(failed.size(), 0);
+    }
+
+    void aSiteThatRefusesTheBrowserIsNoticed_data()
+    {
+        QTest::addColumn<QByteArray>("answer");
+        QTest::addColumn<QByteArray>("body");
+        QTest::addColumn<bool>("isRefused");
+        const QByteArray no = "403 Forbidden";
+        const QByteArray words = "<title>Network Error</title><h1>Temporary Network Error</h1><p>Look at the <a href=/status>Status Page</a>.</p>";
+        QTest::newRow("words and a link") << no << words << true;
+        QTest::newRow("a frame that is not to be seen") << no << words + "<iframe src=/frame width=1 height=1 style='position: absolute; visibility: hidden'></iframe>" << true;
+        QTest::newRow("a button that is not to be seen") << no << words + "<button style='display: none'>Go on</button>" << true;
+        QTest::newRow("another error") << QByteArray("404 Not Found") << words << false;
+        QTest::newRow("no error") << QByteArray("200 OK") << words << false;
+        QTest::newRow("only a frame") << QByteArray("200 OK") << words + "<iframe src=/refused-frame></iframe>" << false;
+        QTest::newRow("a button") << no << words + "<button>I am human</button>" << false;
+        QTest::newRow("a form") << no << words + "<form><input type=password></form>" << false;
+        QTest::newRow("a check in a frame") << no << words + "<iframe src=/frame></iframe>" << false;
+        QTest::newRow("a check in a closed part") << no << words + "<div id=check></div><input type=hidden name=answer><script>"
+            "check.attachShadow({ mode: 'closed' }).innerHTML = '<input type=checkbox>';</script>" << false;
+        QTest::newRow("a check in an open part") << no << words + "<div id=check></div><script>"
+            "check.attachShadow({ mode: 'open' }).innerHTML = '<div onclick=\"\">I am human</div>';</script>" << false;
+        QTest::newRow("goes on by itself") << no << words + "<script>setTimeout(() => location.replace('/inside'), 100);</script>" << false;
+        QTest::newRow("goes on to a slow page") << no << words + "<script>setTimeout(() => location.replace('/slow'), 100);</script>" << false;
+        QTest::newRow("loads again and is let in") << no << words + "<script>setTimeout(() => location.reload(), 100);</script>" << false;
+    }
+    void aSiteThatRefusesTheBrowserIsNoticed()
+    {
+        QFETCH(QByteArray, answer);
+        QFETCH(QByteArray, body);
+        QFETCH(bool, isRefused);
+        const QScopedValueRollback wait(RefusalWatch::waitMs, 600);
+        const auto serves = [&](const QByteArray& status) { m_site->answer(u"/start"_s, "HTTP/1.1 " + status + "\r\nContent-Type: text/html\r\n", body); };
+        serves(answer);
+        m_site->answer(u"/refused-frame"_s, "HTTP/1.1 403 Forbidden\r\nContent-Type: text/html\r\n", "No");
+        m_site->page(u"/frame"_s, "<title>frame</title>A frame");
+        m_site->page(u"/inside"_s, "<title>inside</title>Welcome");
+        m_site->page(u"/slow"_s, "<title>slow</title>Welcome");
+        m_site->delay(u"/slow"_s, 1200);
+        int asked = 0;
+        m_site->onRequest = [&](const QString& path)
+        {
+            if (path != u"/start"_s || ++asked < 2) { return; }
+            if (body.contains("reload()")) { m_site->page(path, "<title>inside</title>Welcome"); }
+        };
+
+        const Shown view(makeView());
+        QSignalSpy refused(view.operator->(), &WebView::refused);
+        QSignalSpy failed(view.operator->(), &WebView::loadFailed);
+        LOAD(view, m_site->url(u"/start"_s));
+        QCOMPARE(refused.size(), 0);                        // It may still go on.
+        QTest::qWait(2000);
+        QCOMPARE(refused.size(), isRefused ? 1 : 0);
+        QCOMPARE(failed.size(), 0);                         // There is a page, and it stays.
+        if (body.contains("script>setTimeout")) { QVERIFY(view->title() == u"inside"_s || view->title() == u"slow"_s); }
+        if (!isRefused) { return; }
+
+        // The user tries again: once more the same, and then it is let in.
+        view->reload(false);
+        QTRY_COMPARE_WITH_TIMEOUT(refused.size(), 2, LoadMs);
+        serves("200 OK");
+        LOAD(view, m_site->url(u"/start"_s));
+        QTest::qWait(1000);
+        QCOMPARE(refused.size(), 2);
+    }
+
+    /** The same, as the app gets to know of it. */
+    void onlyTheFirstPageSaysThatTheSiteRefusesTheBrowser()
+    {
+        const QScopedValueRollback wait(RefusalWatch::waitMs, 300);
+        const QByteArray no = "HTTP/1.1 403 Forbidden\r\nContent-Type: text/html\r\n";
+        m_site->answer(u"/home"_s, no, "<title>home</title>Not with this browser");
+        m_site->answer(u"/deep"_s, no, "<title>deep</title>Not for you");
+        QWidget window;
+        auto* const layout = new QVBoxLayout(&window);
+        window.resize(500, 400);
+        QElapsedTimer clock;
+        clock.start();
+        ServiceManager manager([this](const Service& wanted) { return m_engine->createView(wanted, m_delegate); }, [&] { return clock.elapsed(); });
+        connect(&manager, &ServiceManager::viewCreated, &window, [&](const QString&, WebView* view) { layout->addWidget(view->widget()); });
+        connect(&manager, &ServiceManager::viewClosing, &window, [](const QString&, WebView* view) { view->widget()->setParent(nullptr); });
+        window.show();
+        Service app = service(u"refused"_s);
+        app.url = m_site->url(u"/home#part"_s);             // To load such an address again can be no more than a jump.
+        m_used.insert(app.id);
+        HubConfig config;
+        config.services = { app };
+        config.settings.activeServiceId = app.id;
+        manager.sync(config);
+        const auto isRefused = [&] { return manager.state(app.id).reason == LoadFailure::Refused; };
+        QTRY_VERIFY_WITH_TIMEOUT(isRefused(), LoadMs);
+        QVERIFY(!manager.activeView());
+
+        manager.retryFailed();
+        QVERIFY(!isRefused());
+        QTRY_VERIFY_WITH_TIMEOUT(manager.activeView(), LoadMs); // It has come anew.
+        QTRY_VERIFY_WITH_TIMEOUT(isRefused(), LoadMs);
+        manager.reload(app.id, false);
+        QTRY_VERIFY_WITH_TIMEOUT(manager.activeView(), LoadMs);
+        QTest::qWait(1000);
+        QVERIFY(!isRefused());                              // The user has asked for the page itself.
+
+        // Let in, and on to a page that is forbidden, before the first one has come to its end: then the engine tells of one load only.
+        manager.sync({});
+        QTRY_VERIFY(!manager.view(app.id));
+        m_site->page(u"/home"_s, "<title>let in</title>Welcome<script src=/script></script>");
+        m_site->page(u"/script"_s, "");
+        m_site->delay(u"/script"_s, LoadMs);
+        manager.sync(config);
+        WebView* const view = manager.view(app.id);
+        QVERIFY(view);
+        QSignalSpy committed(view, &WebView::navigationCommitted);
+        QSignalSpy loading(view, &WebView::loadingChanged);
+        QTRY_COMPARE_WITH_TIMEOUT(committed.size(), 1, LoadMs);
+        QCOMPARE(loading.size(), 1);                        // It has begun and not ended.
+        view->load(m_site->url(u"/deep"_s));
+        QTRY_COMPARE_WITH_TIMEOUT(view->title(), u"deep"_s, LoadMs);
+        QTest::qWait(1000);
+        QVERIFY(!isRefused());
+        QVERIFY(manager.activeView());
+    }
+
+    void aRefusedAppIsAskedForAtItsAddress_data()
+    {
+        QTest::addColumn<std::function<void(ServiceManager&)>>("again");
+        const auto row = [](const char* name, std::function<void(ServiceManager&)> again) { QTest::newRow(name) << std::move(again); };
+        row("try again", [](ServiceManager& manager) { manager.reloadActive(false); });
+        row("home", [](ServiceManager& manager) { manager.goHome(); });
+        row("the network is back", [](ServiceManager& manager) { manager.retryFailed(); });
+    }
+    /** The address has led to a page that refuses everybody. Meanwhile it leads somewhere else. */
+    void aRefusedAppIsAskedForAtItsAddress()
+    {
+        QFETCH(const std::function<void(ServiceManager&)>, again);
+        const QScopedValueRollback wait(RefusalWatch::waitMs, 300);
+        m_site->answer(u"/home"_s, "HTTP/1.1 302 Found\r\nLocation: /blocked\r\n", {});
+        m_site->answer(u"/blocked"_s, "HTTP/1.1 403 Forbidden\r\nContent-Type: text/html\r\n", "<title>blocked</title>Not from this network");
+        QWidget window;
+        QElapsedTimer clock;
+        clock.start();
+        ServiceManager manager([this](const Service& wanted) { return m_engine->createView(wanted, m_delegate); }, [&] { return clock.elapsed(); });
+        connect(&manager, &ServiceManager::viewCreated, &window, [&](const QString&, WebView* view) { view->widget()->setParent(&window); view->widget()->show(); });
+        connect(&manager, &ServiceManager::viewClosing, &window, [](const QString&, WebView* view) { view->widget()->setParent(nullptr); });
+        window.show();
+        Service app = service(u"refused"_s);
+        app.url = m_site->url(u"/home"_s);
+        m_used.insert(app.id);
+        HubConfig config;
+        config.services = { app };
+        config.settings.activeServiceId = app.id;
+        manager.sync(config);
+        QTRY_COMPARE_WITH_TIMEOUT(manager.state(app.id).reason, LoadFailure::Refused, LoadMs);
+        m_site->page(u"/home"_s, "<title>let in</title>Welcome");
+        again(manager);
+        QTRY_COMPARE_WITH_TIMEOUT(manager.view(app.id)->title(), u"let in"_s, LoadMs);
     }
 
     // --- Downloads ---------------------------------------------------------------------------------------------------

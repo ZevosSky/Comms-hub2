@@ -1005,6 +1005,7 @@ private slots:
     void explainsAPageThatIsOffline();
     void saysWhyAPageDidNotLoad_data();
     void saysWhyAPageDidNotLoad();
+    void offersAnotherBrowserWhereTheSiteRefusesThisOne();
     void nobodyLosesADamagedProfileByAccident();
     void saysThatSleepingCalendarsStaySilent();
     void welcomesUsersOfThePreviousApp();
@@ -3316,6 +3317,8 @@ void TestAppHub::saysWhyAPageDidNotLoad_data()
                                  << u"The connection is not private. Check the computer's clock, or sign in to this network first."_s;
     QTest::newRow("redirects") << LoadFailure::Redirects << u"net::ERR_TOO_MANY_REDIRECTS"_s
                                << u"The site keeps sending the page in circles. Signing in again often helps."_s;
+    QTest::newRow("refused") << LoadFailure::Refused << u"The site answered with error 403."_s
+                             << u"The site has refused this page. It may still open in your own browser."_s;
     QTest::newRow("in use") << LoadFailure::InUse << u"Another program is using this app's sign-in data."_s
                             << u"Another program is using this app's sign-in data."_s;
     QTest::newRow("no room") << LoadFailure::NoRoom << u"1.2 GB"_s << u"There is no room on the disk to open one. It needs 1.2 GB."_s;
@@ -3342,6 +3345,43 @@ void TestAppHub::saysWhyAPageDidNotLoad()
     QCOMPARE(shown(text), 1);
     if (!error.isEmpty()) { QCOMPARE(shown(error), 1); }    // The engine's own reason, once.
     QCOMPARE(shown(u"Check your connection"_s), 0);
+}
+
+void TestAppHub::offersAnotherBrowserWhereTheSiteRefusesThisOne()
+{
+    Fixture hub;
+    const auto button = [&](const QString& word) -> QPushButton*
+    {
+        const auto all = hub.app->mainWindow()->findChildren<QPushButton*>();
+        const auto found = std::ranges::find_if(all, [&](const QPushButton* one) { return one->isVisible() && one->text() == word; });
+        return found == all.end() ? nullptr : *found;
+    };
+    const auto words = [&]
+    {
+        return std::ranges::count_if(hub.app->mainWindow()->findChildren<Label*>(),
+                                     [](const Label* one) { return one->isVisible() && one->text().startsWith(u"The site has refused this page"_s); });
+    };
+    hub.page(u"one"_s)->reportCommit(OneHome);
+    Fixture::settle();
+    QCOMPARE(words(), 0);
+    hub.page(u"one"_s)->reportRefusal();
+    Fixture::settle();
+    QCOMPARE(words(), 1);
+
+    QVERIFY(button(u"Open in browser"_s));
+    button(u"Open in browser"_s)->click();
+    Fixture::settle();
+    QCOMPARE(hub.launched, QList<QUrl> { OneHome });
+    QCOMPARE(words(), 1);
+
+    button(u"Try again now"_s)->click();
+    Fixture::settle();
+    QCOMPARE(hub.page(u"one"_s)->reloads, 1);
+    QCOMPARE(words(), 0);
+    hub.page(u"one"_s)->reportLoading(true);
+    hub.page(u"one"_s)->reportCommit(OneHome);              // It is let in now.
+    Fixture::settle();
+    QVERIFY(!button(u"Try again now"_s));
 }
 
 void TestAppHub::nobodyLosesADamagedProfileByAccident()

@@ -87,6 +87,7 @@ public:
     }
     void reportLoading(bool loading) { during([&] { emit loadingChanged(loading); }); }
     void reportFailure(LoadFailure kind, const QString& message) { during([&] { emit loadFailed(kind, message); }); }
+    void reportRefusal() { during([&] { emit refused(); }); }
     void reportCrash(const QString& reason) { during([&] { emit rendererGone(reason); }); }
     void reportAudible(bool now) { during([&] { audible = now; emit audibleChanged(now); }); }
     void reportHistory(bool canBack, bool canForward)

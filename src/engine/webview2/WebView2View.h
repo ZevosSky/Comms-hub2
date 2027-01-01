@@ -8,6 +8,7 @@
 #include "engine/WebView.h"
 #include "engine/common/PageGround.h"
 #include "engine/common/PageMessages.h"
+#include "engine/common/RefusalWatch.h"
 #include "engine/common/SignInDialog.h"
 #include "engine/common/SignInWatch.h"
 #include "engine/webview2/WebView2Downloads.h"
@@ -165,6 +166,8 @@ private:
     void onFindChanged();
     void applyPace();
     PageGround* makeGround();
+    /** For scripts that end with a number. */
+    RefusalWatch::Ask asker();
     PageMessages::Page messagePage(const QString& name);
 
     /** Runs `call` once Edge's event has returned: the app may open dialogs, and Edge waits while an event runs. */
@@ -237,6 +240,7 @@ private:
     NotificationList m_notifications;
     Subscriptions m_events;
     PageGround* m_ground;             ///< A child.
+    RefusalWatch* m_refusal;          ///< Another.
     CallbackScope m_scope;            ///< Last: cancelled before anything a callback touches goes away.
 };
 

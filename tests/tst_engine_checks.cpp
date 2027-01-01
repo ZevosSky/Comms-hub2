@@ -908,7 +908,7 @@ int main(int argc, char** argv)
     const QByteArray port = child > 0 ? arguments.value(child + 2).toLatin1() : QByteArray::number(service.port());
     // Read when the engine starts, which is later than this.
 #ifdef Q_OS_WIN
-    constexpr const char* Switches = "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS";
+    constexpr const char* Switches = "COMMSHUB_TEST_SWITCHES"; // See CMakeLists.txt.
 #else
     constexpr const char* Switches = "QTWEBENGINE_CHROMIUM_FLAGS";
 #endif

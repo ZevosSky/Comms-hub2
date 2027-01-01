@@ -96,7 +96,10 @@ public:
 
     HRESULT STDMETHODCALLTYPE get_AdditionalBrowserArguments(LPWSTR* value) override
     {
-        const std::wstring arguments = std::wstring(BrowserArguments) + (isWithoutGraphicsCard ? WithoutGraphicsCard : L"");
+        std::wstring arguments = std::wstring(BrowserArguments) + (isWithoutGraphicsCard ? WithoutGraphicsCard : L"");
+#ifdef COMMSHUB_TEST_SWITCHES // Only in the copy of this file that a test is built with. The program takes no switches from outside.
+        arguments += qEnvironmentVariable("COMMSHUB_TEST_SWITCHES").toStdWString();
+#endif
         return copyText(arguments.c_str(), value);
     }
     HRESULT STDMETHODCALLTYPE put_AdditionalBrowserArguments(LPCWSTR) override { return E_NOTIMPL; }

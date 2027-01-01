@@ -72,8 +72,19 @@ These have no right or wrong. What you think of them decides.
 Open the same apps in the old program, wait three minutes, and read "Memory" in the Task Manager for the whole group. Quit it, and do the same with the new one. Edge's
 part may stand in a group of its own ("WebView2"). A rough figure is enough; the agent's list measures it exactly. Report the figures whichever way they come out.
 
-If you unfold the group, one line is the graphics process ("GPU Process"). Its figure alone is worth a note as well: it is the most that turning off hardware
-acceleration could save.
+**With and without hardware acceleration** (10 minutes more). This needs build 57 or a newer one.
+
+1. Start Comms Hub as always, open the same three or four apps, with a stream or a film in one, wait three minutes. Note the memory and the processor time of the whole
+   group in the Task Manager, and how the stream and scrolling in a long chat feel.
+2. "Quit Comms Hub" in the tray's menu. Then press the Windows key and R, and enter this. It lasts until the next start, nothing is changed for good:
+
+   ```
+   "%LOCALAPPDATA%\Programs\Comms Hub Native\comms-hub.exe" --no-gpu
+   ```
+3. At the end of the settings, by the version, it says "no GPU". If it does not, Comms Hub was still running: quit it and start it again like that.
+4. Do the same as in 1, with the window as large as you use it. Then quit, and start it as always.
+
+Less memory and nothing that stutters: then a switch in the settings is worth it. More memory, or a processor that works hard: then it stays as it is.
 
 ## 7. If you have them
 

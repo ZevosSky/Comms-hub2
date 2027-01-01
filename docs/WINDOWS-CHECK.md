@@ -57,7 +57,7 @@ gh run download <run id> -R ZevosSky/Comms-hub2 -n comms-hub-native-windows -D "
 Expand-Archive "$folder\package-<run id>\Comms-Hub-Native-windows-x64.zip" "$folder\zip-<run id>"
 ```
 
-Take run 53065019120 or a newer one. An older build does not have all the repairs.
+Take run 53087915622 (build 57) or a newer one. An older build does not have all the repairs, nor `--no-gpu`.
 
 These are the only commands of `gh` that you need. If it is not there or not signed in, the owner downloads the artifact with the browser. Leave
 `Comms-Hub-Native-Setup.exe` where it is. Note the run id, the commit and the SHA-256 of the .zip (`Get-FileHash`), Windows' version, whether the
@@ -173,6 +173,16 @@ This is the reason for the program, so **report the figures whichever way they c
 5. **The graphics process by itself,** in every run: the same two figures for the one whose command line holds `--type=gpu-process`, and what Windows says of
    it in the counters `\GPU Process Memory(pid_<id>*)\Dedicated Usage` and `\GPU Process Memory(pid_<id>*)\Shared Usage`. It is the most that drawing without the
    graphics card could save, and no build machine has a card. Say which card it was: a laptop has two.
+
+**Then the new one alone, with and without hardware acceleration.** `--no-gpu` beside the other options draws without the card until the next start; the settings then
+say "no GPU" by the version. It needs run 53087915622 or a newer one. Its self-test first, with an empty folder as in 1.2: `--self-test --no-gpu`.
+
+1. Six runs as above, with, without, without, with, with, without, and the window as large as the owner uses it. Note its size and the scale: without the card, pictures of
+   the whole page lie in ordinary memory, so the size decides much.
+2. In each, beside the memory by kind of process: the processor time of all processes together during one minute of rest, and during one minute in which a film or a stream plays
+   in the open app. The same minute of the same film each time.
+3. The owner looks and says: does scrolling in a long chat or the stream stutter, is the text as sharp, are there white or black areas?
+4. On a laptop, both cards: which one does Edge use (`\GPU Engine(*)\Utilization Percentage`, by process id), and does the large one wake up for Comms Hub at all?
 
 ### 2.6 WeChat's own program
 

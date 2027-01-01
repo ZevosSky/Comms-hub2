@@ -21,6 +21,8 @@ namespace hub
 
 enum class ServiceStatus { Disabled, Unloaded, Loading, Active, Protected, Idle, Sleeping, Error };
 enum class Protection { None, Active, KeepAlive, Capture, Popup, Draft, Media, UnloadVeto };
+/** What remains of a short check. ToHome: the app opens there next time. SignedOut: it is, until somebody has signed in again. */
+enum class LookEnd { Plain, ToHome, SignedOut };
 
 struct ServiceState
 {
@@ -73,8 +75,8 @@ public:
     bool sleep(const QString& id, bool force = false);
     /**
      * The computer is short of memory: of the apps nobody has used for `unusedMs`, the one unused for longest is asked as if
-     * its time was up. One at a time, and only what "Put idle apps to sleep" may close at all. A page that does not say in
-     * full that nothing goes on in it is left until its time is really up.
+     * its time was up. One at a time, and only one that sleeps by itself at all: with "Put idle apps to sleep" off, those with short
+     * checks. A page that does not say in full that nothing goes on in it is left until its time is really up.
      */
     void sleepOldest(qint64 unusedMs);
     void retryFailed();                             ///< Network came back, or the PC woke up.
@@ -88,11 +90,26 @@ public:
     void lock(const QStringList& ids);
     void unlock(const QStringList& ids);            ///< The selected one and those kept awake open again, at their home address.
 
+    /**
+     * A short check, see Looks.h: the app's home address opens without sound, while state(), view() and loadedIds() go on saying that the app
+     * has no page, and nothing of its own changes. viewCreated() and viewClosing() come as for any page, and serviceIdFor() knows it. False,
+     * and nothing happens, when the app is not one that is checked, is hidden, locked or signed out, has a page or a window, or had one a moment ago.
+     *
+     * endLook() closes the page. So does everything that would close an ordinary one: hiding, removing, lock(), reopenPages(), another address.
+     * If the user opens the app or has it stay awake, this very page goes on as its ordinary one, and stateChanged() says so.
+     */
+    bool look(const QString& id);
+    void endLook(const QString& id, LookEnd end = LookEnd::Plain);
+    /** From look() until the page is closed, or goes on as the ordinary one. */
+    bool isLooking(const QString& id) const;
+    /** Whether this is the page of a check. viewClosing() can still ask: by then the app may have a page of its own. */
+    bool isLook(const WebView* view) const;
+
     void protectCapture(const QString& id);         ///< Camera, microphone or screen was just granted.
     void popupOpened(const QString& id);
     void popupClosed(const QString& id);
 
-    /** Where the home address landed after server redirects only; counts as the app's own site. */
+    /** Where the home address landed after server redirects only; counts as the app's own site. During a check: that of the check. */
     QUrl landingUrl(const QString& id) const;
 
     /** Runs every due timer now. Tests call it after advancing the clock; the app uses an internal QTimer. */
@@ -104,12 +121,14 @@ signals:
     void sleepRefused(const QString& id, hub::Protection why);
     /** It was put to sleep because nobody used it. Never after sleep(). */
     void fellAsleep(const QString& id);
+    /** The page of a check did not load or has crashed. Comes before its viewClosing(), which needs no endLook(). */
+    void lookBroke(const QString& id);
     void viewCreated(const QString& id, hub::WebView* view);
     void viewClosing(const QString& id, hub::WebView* view); ///< Last chance to un-parent widget().
     void activeViewChanged(hub::WebView* view);              ///< Null: nothing to show (loading failed, disabled).
     /** Whether there is an app awake that sleepOldest() could close, sooner or later. */
     void spareAppsChanged(bool any);
-    /** The app's last view is gone and none is coming back: asleep, disabled, removed or crashed for good. */
+    /** The app's last view is gone and none is coming back: asleep, checked, disabled, removed or crashed for good. */
     void profileIdle(const QString& id);
 
 private:

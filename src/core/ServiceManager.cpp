@@ -140,6 +140,14 @@ struct ServiceManager::Entry
     std::optional<Protection> refusal; ///< "Sleep now" was refused for this, and nobody has been told yet.
     bool dozedOff = false;            ///< It went to sleep without being told to, and nobody has been told yet.
 
+    /**
+     * The page of a short check, with everything that is known of it. An entry of its own, so that whatever goes through the apps finds this
+     * one asleep as before. It has none itself.
+     */
+    std::unique_ptr<Entry> look;
+    bool lookBroke = false;           ///< Nobody has been told yet.
+    std::optional<bool> muteDue;
+
     std::optional<qint64> sleepAt;    ///< When the page is asked whether it may sleep.
     std::optional<qint64> retryAt;
     qint64 hurryFrom = 0;             ///< retryFailed() does not try the page again before this.
@@ -154,6 +162,7 @@ struct ServiceManager::Private
     {
         QString id;
         std::unique_ptr<WebView> view;
+        bool isLook = false;
     };
 
     Private(ServiceManager* owner, ViewFactory viewFactory, Clock monotonicClock)
@@ -169,6 +178,20 @@ struct ServiceManager::Private
     {
         const auto it = q->m_entries.find(id);
         return it == q->m_entries.end() ? nullptr : it->second.get();
+    }
+
+    /** The app's own page, or that of a check, whichever has this number. Null: that page is gone. */
+    Entry* holderOf(const QString& id, quint64 serial) const
+    {
+        Entry* const entry = find(id);
+        if (!entry || entry->serial == serial) { return entry; }
+        return entry->look && entry->look->serial == serial ? entry->look.get() : nullptr;
+    }
+
+    bool isLook(const Entry& page) const
+    {
+        const Entry* const entry = find(page.service.id);
+        return entry && entry->look.get() == &page;
     }
 
     bool isActive(const Entry& entry) const { return entry.service.id == activeId; }
@@ -198,11 +221,14 @@ struct ServiceManager::Private
             && !url::isOwned(entry.lastUrl, entry.service, {});
     }
 
+    /** Idle apps do not sleep when the user has switched that off. One that is checked does: it can't be both open and checked. */
+    bool sleepsWhenIdle(const Entry& entry) const { return saver || catalog::checks(entry.service); }
+
     /** Selected and pinned pages are kept connected; a page the user put to sleep waits to be selected. */
     bool wantsLoaded(const Entry& entry) const
     {
         return entry.service.enabled
-            && (isActive(entry) || (!entry.manuallySlept && (pinned(entry) || (!saver && entry.visited))));
+            && (isActive(entry) || (!entry.manuallySlept && (pinned(entry) || (!sleepsWhenIdle(entry) && entry.visited))));
     }
 
     /** Only an event ends these, and that event reschedules. Drafts and captures are asked for when it matters. */
@@ -310,10 +336,10 @@ struct ServiceManager::Private
     }
 
     /** Nothing but its page's own objections stands between this app and sleep. */
-    bool maySleep(const Entry& entry) const { return (saver || mayStartOver(entry)) && !held(entry); }
+    bool maySleep(const Entry& entry) const { return (sleepsWhenIdle(entry) || mayStartOver(entry)) && !held(entry); }
 
     /** Loaded, but neither in use nor meant to stay awake: what the computer can have back when it is short of memory. */
-    bool isSpare(const Entry& entry) const { return saver && entry.view && !pinned(entry) && !held(entry); }
+    bool isSpare(const Entry& entry) const { return entry.view && sleepsWhenIdle(entry) && !pinned(entry) && !held(entry); }
 
     /** When a page that has been unused for `unusedMs` by then may be asked. */
     static qint64 dueAt(const Entry& entry, qint64 unusedMs)
@@ -361,7 +387,38 @@ struct ServiceManager::Private
         if (!entry.view) { return; }
         QObject::disconnect(entry.view.get(), nullptr, q, nullptr);
         ++leaving[entry.service.id];
-        closing.push_back({ entry.service.id, std::move(entry.view) });
+        closing.push_back({ entry.service.id, std::move(entry.view), isLook(entry) });
+    }
+
+    void dropLook(Entry& entry)
+    {
+        if (!entry.look) { return; }
+        dropView(*entry.look);
+        entry.look.reset();
+    }
+
+    /** Whether `page` was that of a check. It is gone then, with all that was known of it. */
+    bool breakLook(const Entry& page)
+    {
+        if (!isLook(page)) { return false; }
+        Entry& entry = *find(page.service.id);
+        entry.lookBroke = true;
+        dropLook(entry);
+        return true;
+    }
+
+    /** The page of a check goes on as the app's own, with sound and where it is. */
+    void takeOver(Entry& entry)
+    {
+        // One that is not there yet is not worth more than the page that the user gets otherwise.
+        if (!entry.look || !entry.look->view) { dropLook(entry); return; }
+        Entry page = std::move(*std::exchange(entry.look, nullptr));
+        // What belongs to the app and not to its page.
+        page.service = entry.service;
+        page.startedOver = entry.startedOver;
+        page.popups = entry.popups;
+        page.muteDue = false;
+        entry = std::move(page);
     }
 
     /** The next page opens where this one was. */
@@ -620,8 +677,8 @@ struct ServiceManager::Private
     {
         QMetaObject::invokeMethod(q, [this, id = entry.service.id, serial = entry.serial]
         {
-            Entry* const current = find(id);
-            if (shutDown || !current || current->serial != serial || current->loading || current->failure != Entry::Failure::None) { return; }
+            Entry* const current = holderOf(id, serial);
+            if (shutDown || !current || current->loading || current->failure != Entry::Failure::None) { return; }
             current->blank = false;
             settle();
         }, Qt::QueuedConnection);
@@ -654,9 +711,9 @@ struct ServiceManager::Private
         QObject::connect(entry.view.get(), signal, q,
             [this, id = entry.service.id, serial = entry.serial, handler](Args... args)
             {
-                Entry* const current = find(id);
-                if (!current || current->serial != serial) { return; }
-                handler(*current, args...);
+                Entry* const current = holderOf(id, serial);
+                if (!current) { return; }
+                handler(*current, args...); // May have been the end of it.
                 settle();
             });
     }
@@ -682,6 +739,7 @@ struct ServiceManager::Private
         listen(entry, &WebView::navigationCommitted, [this](Entry& current, const QUrl& address) { documentReplaced(current, address); });
         listen(entry, &WebView::loadFailed, [this](Entry& current, LoadFailure kind, const QString& message)
         {
+            if (breakLook(current)) { return; }
             // Without a page there is no document either, and the one before it has nothing to do with this.
             const bool isOther = kind == LoadFailure::Refused && !current.isFirst && !current.firstDue;
             loadFailed(current, isOther ? LoadFailure::Other : kind, message);
@@ -689,9 +747,13 @@ struct ServiceManager::Private
         // Deeper in an app it is one page that the user may not see, and the site says so itself.
         listen(entry, &WebView::refused, [this](Entry& current)
         {
-            if (current.isFirst && !current.refusalRead) { loadFailed(current, LoadFailure::Refused, u"The site answered with error 403."_s); }
+            if (!current.isFirst || current.refusalRead || breakLook(current)) { return; }
+            loadFailed(current, LoadFailure::Refused, u"The site answered with error 403."_s);
         });
-        listen(entry, &WebView::rendererGone, [this](Entry& current, const QString& reason) { rendererGone(current, reason); });
+        listen(entry, &WebView::rendererGone, [this](Entry& current, const QString& reason)
+        {
+            if (!breakLook(current)) { rendererGone(current, reason); }
+        });
         listen(entry, &WebView::audibleChanged, [this](Entry& current, bool audible)
         {
             current.mediaUntil = audible ? 0 : clock() + MediaGraceMs;
@@ -710,6 +772,13 @@ struct ServiceManager::Private
     /** Makes one outstanding call. False when nothing is left to do. */
     bool step()
     {
+        for (const auto& item : q->m_entries)
+        {
+            if (!std::exchange(item.second->lookBroke, false)) { continue; }
+            const QString id = item.first;
+            emit q->lookBroke(id);
+            return true;
+        }
         if (!closing.empty()) { closeNext(); return true; }
 
         // The selected app is on screen before anything else starts: it is the one the user is waiting for.
@@ -723,7 +792,7 @@ struct ServiceManager::Private
         }
         for (const auto& item : q->m_entries)
         {
-            if (act(*item.second)) { return true; }
+            if (act(*item.second) || (item.second->look && act(*item.second->look))) { return true; }
         }
         for (const auto& item : q->m_entries)
         {
@@ -771,6 +840,11 @@ struct ServiceManager::Private
         if (!entry.view) { return false; }
 
         WebView& view = *entry.view;
+        if (const std::optional<bool> mute = std::exchange(entry.muteDue, {}))
+        {
+            view.setMuted(*mute);
+            return true;
+        }
         // Popups and pages of one app share the zoom of a site, so only the page on screen may set it.
         if (entry.zoomDue && isActive(entry))
         {
@@ -826,11 +900,12 @@ struct ServiceManager::Private
         std::unique_ptr<WebView> view = factory(service);
 
         if (view) { profiles.insert(service.id); }
-        Entry* const entry = find(service.id);
+        Entry* const entry = holderOf(service.id, serial);
         // Released or replaced while the factory ran. Nobody has seen this view, so it can simply go.
-        if (!entry || entry->serial != serial || entry->view) { return; }
+        if (!entry || entry->view) { return; }
         if (!view)
         {
+            if (breakLook(*entry)) { return; }
             entry->serial = 0;
             fail(*entry, Entry::Failure::Load, u"The page could not be created. Reload it to try again."_s);
             return;
@@ -842,6 +917,7 @@ struct ServiceManager::Private
         entry->manuallySlept = false;
         entry->inactiveSince = clock();
         entry->zoomDue = true;
+        if (isLook(*entry)) { entry->muteDue = true; }
         entry->navigation = Entry::Navigation::Load;
         entry->landingOpen = entry->lastUrl == homeOf(*entry);
         entry->firstDue = entry->landingOpen;
@@ -854,6 +930,7 @@ struct ServiceManager::Private
     void closeNext()
     {
         const QString id = closing.front().id;
+        const bool isLook = closing.front().isLook;
         WebView* const view = closing.front().view.release();
         view->setParent(q); // The manager still owns it, through the object tree.
         closing.pop_front();
@@ -868,7 +945,9 @@ struct ServiceManager::Private
 
         doomed.emplace_back(view);
         reaper.start(0);
+        const WebView* const before = std::exchange(closingLook, isLook ? view : nullptr);
         emit q->viewClosing(id, view);
+        closingLook = before;
     }
 
     /**
@@ -893,7 +972,7 @@ struct ServiceManager::Private
         for (const QString& id : profiles)
         {
             const Entry* const entry = find(id);
-            if (leaving.contains(id) || (entry && (entry->serial != 0 || entry->retryAt))) { continue; }
+            if (leaving.contains(id) || (entry && (entry->serial != 0 || entry->look || entry->retryAt))) { continue; }
             const QString idle = id;
             profiles.erase(idle);
             emit q->profileIdle(idle);
@@ -944,6 +1023,7 @@ struct ServiceManager::Private
     bool shutDown = false;
 
     std::deque<Closing> closing;      ///< Taken from their entries, not announced yet.
+    const WebView* closingLook = nullptr; ///< While viewClosing() tells of the page of a check.
     std::vector<QPointer<WebView>> doomed; ///< Announced; children of `q` until the event loop deletes them.
     std::map<QString, int> leaving;   ///< Views per app that were taken from their entry and still exist.
     std::set<QString> profiles;       ///< Apps whose browser profile may be in memory.
@@ -967,7 +1047,10 @@ ServiceManager::~ServiceManager()
     const auto entries = std::exchange(m_entries, {});
     for (const auto& item : entries)
     {
-        if (item.second->view) { disconnect(item.second->view.get(), nullptr, this, nullptr); }
+        for (const Entry* const page : { item.second.get(), item.second->look.get() })
+        {
+            if (page && page->view) { disconnect(page->view.get(), nullptr, this, nullptr); }
+        }
     }
     qDeleteAll(findChildren<WebView*>(Qt::FindDirectChildrenOnly));
     d->closing.clear();
@@ -1013,6 +1096,7 @@ void ServiceManager::apply(const HubConfig& config)
     for (auto it = m_entries.begin(); it != m_entries.end();)
     {
         if (wanted.contains(it->first)) { ++it; continue; }
+        d->dropLook(*it->second);
         d->dropView(*it->second);
         it = m_entries.erase(it);
     }
@@ -1031,6 +1115,9 @@ void ServiceManager::apply(const HubConfig& config)
         Entry& entry = *slot;
         const Service old = std::exchange(entry.service, *service);
         const bool moved = old.url != service->url;
+        if (moved || !service->enabled) { d->dropLook(entry); }
+        if (entry.look && (id == d->activeId || service->keepAlive)) { d->takeOver(entry); }
+        if (!catalog::checks(*service)) { d->dropLook(entry); }
         // Only the first document of a fresh page tells where the server sends an address.
         const bool replaced = moved && entry.serial != 0 && url::isWeb(service->url);
 
@@ -1078,7 +1165,8 @@ QString ServiceManager::serviceIdFor(const WebView* view) const
     if (!view) { return {}; }
     for (const auto& item : m_entries)
     {
-        if (item.second->view.get() == view) { return item.first; }
+        const Entry& entry = *item.second;
+        if (entry.view.get() == view || (entry.look && entry.look->view.get() == view)) { return item.first; }
     }
     return {};
 }
@@ -1204,6 +1292,7 @@ bool ServiceManager::reopenPages(const std::function<void()>& between)
     QStringList ids;
     for (const auto& item : m_entries)
     {
+        d->dropLook(*item.second);
         if (item.second->serial == 0) { continue; }
         ids.append(item.first);
         d->closePage(*item.second);
@@ -1230,6 +1319,7 @@ void ServiceManager::close(const QStringList& ids)
     {
         Entry* const entry = d->find(id);
         if (!entry) { continue; }
+        d->dropLook(*entry);
         d->clearFailure(*entry);
         d->dropView(*entry);
         entry->locked = true;
@@ -1255,6 +1345,46 @@ void ServiceManager::unlock(const QStringList& ids)
         if (d->wantsLoaded(*entry)) { d->ensure(*entry); }
     }
     d->settle();
+}
+
+bool ServiceManager::look(const QString& id)
+{
+    Entry* const entry = d->find(id);
+    if (!entry || !catalog::checks(entry->service) || entry->locked || entry->signedOutAt) { return false; }
+    if (entry->look || entry->serial != 0 || entry->popups > 0 || d->isActive(*entry) || d->leaving.contains(id)) { return false; }
+
+    auto page = std::make_unique<Entry>();
+    page->service = entry->service;
+    page->visited = entry->visited;
+    page->lastUrl = Private::homeOf(*entry);
+    page->landing = entry->landing;
+    d->ensure(*page);
+    if (page->serial == 0) { return false; }
+    entry->look = std::move(page);
+    d->settle();
+    return true;
+}
+
+void ServiceManager::endLook(const QString& id, LookEnd end)
+{
+    Entry* const entry = d->find(id);
+    if (!entry || !entry->look) { return; }
+    d->dropLook(*entry);
+    if (end == LookEnd::ToHome) { entry->lastUrl = Private::homeOf(*entry); }
+    if (end == LookEnd::SignedOut) { entry->signedOutAt = d->clock(); }
+    d->settle();
+}
+
+bool ServiceManager::isLooking(const QString& id) const
+{
+    const Entry* const entry = d->find(id);
+    return entry && entry->look;
+}
+
+bool ServiceManager::isLook(const WebView* view) const
+{
+    // No app has a page of its own beside that of a check.
+    return view && (view == d->closingLook || isLooking(serviceIdFor(view)));
 }
 
 void ServiceManager::protectCapture(const QString& id)
@@ -1287,7 +1417,8 @@ void ServiceManager::popupClosed(const QString& id)
 QUrl ServiceManager::landingUrl(const QString& id) const
 {
     const Entry* const entry = d->find(id);
-    return entry ? entry->landing : QUrl();
+    if (!entry) { return {}; }
+    return entry->look ? entry->look->landing : entry->landing;
 }
 
 void ServiceManager::tick()

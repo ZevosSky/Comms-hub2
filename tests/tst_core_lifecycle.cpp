@@ -38,6 +38,17 @@ Service makeService(const QString& id, const QUrl& address = Home, bool keepAliv
     return service;
 }
 
+/** An app whose unread number is read while it sleeps. Only with an address like this one there are such checks. */
+const QUrl Mail(u"https://mail.google.com/mail/"_s);
+const QUrl Inbox(u"https://mail.google.com/mail/u/0/"_s);
+
+Service makeChecked(const QString& id)
+{
+    Service service = makeService(id, Mail);
+    service.shortChecks = true;
+    return service;
+}
+
 struct Harness
 {
     FakeWebViews views;
@@ -52,6 +63,8 @@ struct Harness
     QList<QPointer<WebView>> shown;       ///< Every activeViewChanged, null included.
     QList<Protection> refusals;           ///< Why "Sleep now" did not.
     QStringList dozedOff;                 ///< Every fellAsleep.
+    QStringList looksBroken;
+    QStringList looksClosed;              ///< Those of `closing` that were the page of a check.
     int liveWhenIdle = -1;
     int factoryFailures = 0;              ///< How many of the next factory calls return nothing.
     int factoryCalls = 0;
@@ -71,7 +84,8 @@ struct Harness
         QObject::connect(manager.get(), &ServiceManager::viewCreated, manager.get(), [this](const QString& id, WebView* view)
         {
             QVERIFY(view);
-            QCOMPARE(manager->view(id), view);
+            QCOMPARE(manager->serviceIdFor(view), id);
+            QCOMPARE(manager->view(id), manager->isLook(view) ? nullptr : view);
             created.append(id);
         });
         QObject::connect(manager.get(), &ServiceManager::viewClosing, manager.get(), [this](const QString& id, WebView* view)
@@ -80,6 +94,7 @@ struct Harness
             QVERIFY(dynamic_cast<FakeWebView*>(view));
             QVERIFY(manager->view(id) != view);
             closing.append(id);
+            if (manager->isLook(view)) { looksClosed.append(id); }
         });
         QObject::connect(manager.get(), &ServiceManager::profileIdle, manager.get(), [this](const QString& id)
         {
@@ -94,6 +109,7 @@ struct Harness
             QVERIFY(asleep(id));
             dozedOff.append(id);
         });
+        QObject::connect(manager.get(), &ServiceManager::lookBroke, manager.get(), [this](const QString& id) { looksBroken.append(id); });
         sync();
     }
 
@@ -144,6 +160,35 @@ struct Background : Harness
         view(u"b"_s)->reportCommit(Home);
     }
     FakeWebView* a() const { return view(u"a"_s); }
+};
+
+/** One that is checked and sleeps, somewhere deep in its pages, and another one that is open. */
+struct Checked : Harness
+{
+    static inline const QUrl Deep { u"https://mail.google.com/mail/u/0/#inbox/42"_s };
+
+    Checked() : Harness({ makeChecked(u"a"_s), makeService(u"b"_s) })
+    {
+        view(u"a"_s)->reportCommit(Inbox);
+        view(u"a"_s)->reportUrl(Deep);
+        select(u"b"_s);
+        view(u"b"_s)->reportCommit(Home);
+        advance(10 * Minute);
+        for (QStringList* const list : { &created, &closing, &idleProfiles, &changed, &dozedOff }) { list->clear(); }
+    }
+    /** Begins a check and returns its page. */
+    FakeWebView* look()
+    {
+        const bool began = manager->look(u"a"_s);
+        pump();
+        return began ? views.last() : nullptr;
+    }
+    /** Where the app is when the user opens it. */
+    QUrl opensAt()
+    {
+        select(u"a"_s);
+        return view(u"a"_s)->loads.value(0);
+    }
 };
 
 } // namespace
@@ -246,6 +291,20 @@ private slots:
 
     void lockedAppsOpenNothingAndStartAnew();
     void disablingAndRemovingRelease();
+
+    void aCheckChangesNothing();
+    void aCheckMayLeaveAMark();
+    void whoCanBeChecked();
+    void anAppThatCrashedCanBeChecked();
+    void openingTheAppTakesItsCheckOver();
+    void aCheckThatIsOpenedIsAPageLikeAnyOther();
+    void stayAwakeTakesTheCheckOver();
+    void whatEndsACheck();
+    void aBrokenCheckIsToldOnceAndNotRepeated();
+    void aCheckThatIsNotThereYetIsNotTakenOver();
+    void aPageThatOpensWhileACheckClosesIsNone();
+    void aCheckedAppSleepsEvenWhenIdleAppsDoNot();
+
     void aFailingFactoryWaitsForTheUser();
     void theStateSaysWhetherAFailedPageIsTriedAgain();
     void anInvalidAddressIsNeverLoaded();
@@ -2966,6 +3025,463 @@ void LifecycleTest::theInternalTimerIsEnough()
     QTRY_COMPARE_WITH_TIMEOUT(views.live, 1, 3'000);
 }
 
+// ---- Short checks ---------------------------------------------------------------------------------------------
+
+void LifecycleTest::aCheckChangesNothing()
+{
+    Checked h;
+    QVERIFY(h.asleep(u"a"_s));
+    const ServiceState before = h.manager->state(u"a"_s);
+    QList<bool> mutedAtLoad;
+    connect(h.manager.get(), &ServiceManager::viewCreated, h.manager.get(), [&](const QString&, WebView* made)
+    {
+        auto* const page = static_cast<FakeWebView*>(made);
+        page->onLoad = [page, &mutedAtLoad] { mutedAtLoad = page->mutes; };
+    });
+    FakeWebView* const page = h.look();
+    QVERIFY(page && h.manager->isLooking(u"a"_s));
+    QCOMPARE(h.views.live, 2);
+    QCOMPARE(h.created, QStringList { u"a"_s });
+    QCOMPARE(h.manager->serviceIdFor(page), u"a"_s);
+    QCOMPARE(page->loads, QList<QUrl> { Mail });            // At home, not where the user was.
+    QCOMPARE(mutedAtLoad, QList<bool> { true });
+
+    const auto isAsBefore = [&]
+    {
+        Harness::pump();
+        return h.manager->state(u"a"_s) == before && !h.manager->view(u"a"_s) && h.changed.isEmpty()
+            && h.manager->loadedIds() == QStringList { u"b"_s };
+    };
+    QVERIFY(isAsBefore());
+    const QList<std::function<void()>> events {
+        [&] { page->reportCommit(SignIn); }, [&] { page->reportCommit(Inbox); },
+        [&] { page->reportUrl(QUrl(u"https://mail.google.com/mail/u/0/#spam"_s)); },
+        [&] { page->reportTitle(u"Inbox (3)"_s); }, [&] { page->reportLoading(true); }, [&] { page->reportLoading(false); },
+        [&] { page->reportHistory(true, true); }, [&] { page->reportAudible(true); }, [&] { page->reportAudible(false); },
+        // Whoever means the app finds it asleep.
+        [&] { QVERIFY(!h.manager->sleep(u"a"_s, true)); }, [&] { h.manager->reload(u"a"_s, false); }, [&] { h.manager->retryFailed(); },
+        [&] { h.manager->protectCapture(u"a"_s); }, [&] { h.manager->sleepOldest(0); }, [&] { h.sync(); }, [&] { h.advance(60 * Minute); },
+    };
+    for (qsizetype i = 0; i < events.size(); ++i) { events.at(i)(); QVERIFY2(isAsBefore(), qPrintable(QString::number(i))); }
+    QCOMPARE(h.manager->landingUrl(u"a"_s), Inbox);
+    QCOMPARE(page->questions + page->reloads, 0);
+    QCOMPARE(page->loads.size(), 1);
+    QVERIFY(h.manager->isLooking(u"a"_s) && h.idleProfiles.isEmpty() && h.closing.isEmpty());
+
+    h.manager->endLook(u"a"_s);
+    QVERIFY(!h.manager->isLooking(u"a"_s));
+    QVERIFY(isAsBefore());
+    QCOMPARE(h.views.live, 1);
+    QCOMPARE(h.closing, QStringList { u"a"_s });
+    QCOMPARE(h.looksClosed, QStringList { u"a"_s });
+    QCOMPARE(h.idleProfiles, QStringList { u"a"_s });       // Its sign-in can be encrypted again.
+    QCOMPARE(h.dozedOff, QStringList());
+    QVERIFY(h.looksBroken.isEmpty());
+    h.manager->endLook(u"a"_s);
+    h.manager->endLook(u"nobody"_s);
+    QCOMPARE(h.opensAt(), Checked::Deep);
+    QVERIFY(h.manager->state(u"a"_s).woken);
+    QCOMPARE(h.view(u"a"_s)->mutes, QList<bool>());
+
+    // One that nobody has opened yet. What its page asks for is judged by where that page is at home.
+    Harness unopened({ makeService(u"b"_s), makeChecked(u"a"_s) });
+    QVERIFY(unopened.manager->look(u"a"_s));
+    unopened.views.last()->reportCommit(Inbox);
+    QCOMPARE(unopened.manager->landingUrl(u"a"_s), Inbox);
+    unopened.manager->endLook(u"a"_s);
+    QVERIFY(unopened.manager->landingUrl(u"a"_s).isEmpty());
+    unopened.select(u"a"_s);
+    QVERIFY(!unopened.manager->state(u"a"_s).woken);
+}
+
+void LifecycleTest::aCheckMayLeaveAMark()
+{
+    {
+        // There is something new, so the app opens where that is.
+        Checked h;
+        h.look()->reportCommit(Inbox);
+        h.manager->endLook(u"a"_s, LookEnd::ToHome);
+        Harness::pump();
+        QVERIFY(h.changed.isEmpty());
+        QCOMPARE(h.opensAt(), Mail);
+    }
+    {
+        Checked h;
+        h.look()->reportCommit(SignIn);
+        h.manager->endLook(u"a"_s);                         // Nobody has said that it is signed out.
+        Harness::pump();
+        QVERIFY(!h.manager->state(u"a"_s).signedOut && h.changed.isEmpty());
+
+        h.look()->reportCommit(SignIn);
+        h.manager->endLook(u"a"_s, LookEnd::SignedOut);
+        Harness::pump();
+        QVERIFY(h.manager->state(u"a"_s).signedOut && h.asleep(u"a"_s));
+        QCOMPARE(h.changed, QStringList { u"a"_s });
+        QVERIFY(!h.look());                                 // Until somebody has signed in again.
+        QCOMPARE(h.opensAt(), Checked::Deep);
+        h.view(u"a"_s)->reportCommit(SignIn);
+        QVERIFY(h.manager->state(u"a"_s).signedOut);
+        h.view(u"a"_s)->reportCommit(Inbox);
+        h.select(u"b"_s);
+        h.advance(10 * Minute);
+        QVERIFY(h.asleep(u"a"_s) && !h.manager->state(u"a"_s).signedOut);
+        QVERIFY(h.look());
+    }
+}
+
+void LifecycleTest::whoCanBeChecked()
+{
+    // Whether it can, and whether that is so again after the second step.
+    const auto can = [](const std::function<void(Checked&)>& prepare, const std::function<void(Checked&)>& undo = {})
+    {
+        Checked h;
+        prepare(h);
+        const int views = h.views.created;
+        const bool first = h.look();
+        if (first != (h.views.created == views + 1) || first != h.manager->isLooking(u"a"_s)) { return u"it lies"_s; }
+        if (!undo) { return first ? u"yes"_s : u"no"_s; }
+        undo(h);
+        return (first ? u"yes, "_s : u"no, "_s) + (h.look() ? u"yes"_s : u"no"_s);
+    };
+    QCOMPARE(can([](Checked&) {}), u"yes"_s);
+    QCOMPARE(can([](Checked& h) { h.select(u"a"_s); }, [](Checked& h) { h.select(u"b"_s); }), u"no, no"_s);     // Open, and then only idle.
+    QCOMPARE(can([](Checked& h) { h.select({}); }), u"yes"_s);
+    QCOMPARE(can([](Checked& h) { h.service(u"a"_s).enabled = false; h.sync(); },
+                 [](Checked& h) { h.service(u"a"_s).enabled = true; h.sync(); }), u"no, yes"_s);
+    QCOMPARE(can([](Checked& h) { h.manager->lock({ u"a"_s }); }, [](Checked& h) { h.manager->unlock({ u"a"_s }); Harness::pump(); }), u"no, yes"_s);
+    QCOMPARE(can([](Checked& h) { h.service(u"a"_s).shortChecks = false; h.sync(); }), u"no"_s);
+    QCOMPARE(can([](Checked& h) { h.service(u"a"_s).keepAlive = true; h.sync(); }), u"no"_s);
+    QCOMPARE(can([](Checked& h) { h.service(u"a"_s).url = Home; h.sync(); }), u"no"_s);                          // Not one of those apps.
+    QCOMPARE(can([](Checked& h) { h.manager->popupOpened(u"a"_s); }, [](Checked& h) { h.manager->popupClosed(u"a"_s); }), u"no, yes"_s);
+
+    Checked h;
+    QVERIFY(!h.manager->look(u"nobody"_s) && !h.manager->look(u"b"_s) && !h.manager->look({}));
+    QVERIFY(h.look());
+    QVERIFY(!h.look());                                     // One is enough.
+    // Nor while the last page is still about to go.
+    int tries = 0;
+    connect(h.manager.get(), &ServiceManager::viewClosing, h.manager.get(), [&](const QString& id) { ++tries; QVERIFY(!h.manager->look(id)); });
+    h.manager->endLook(u"a"_s);
+    QCOMPARE(tries, 1);
+    QVERIFY(!h.manager->look(u"a"_s));
+    Harness::pump();
+    QVERIFY(h.look());
+}
+
+void LifecycleTest::anAppThatCrashedCanBeChecked()
+{
+    Checked h;
+    h.select(u"a"_s);
+    h.view(u"a"_s)->reportCommit(Inbox);
+    h.select(u"b"_s);
+    h.view(u"a"_s)->reportCrash(u"crashed"_s);
+    Harness::pump();
+    const ServiceState before = h.manager->state(u"a"_s);
+    QCOMPARE(before.status, ServiceStatus::Error);
+    FakeWebView* const page = h.look();
+    QVERIFY(page);
+    page->reportCommit(Inbox);
+    QCOMPARE(h.manager->state(u"a"_s), before);
+    h.manager->endLook(u"a"_s);
+    QCOMPARE(h.manager->state(u"a"_s), before);
+    Harness::pump();
+    h.look()->reportCommit(Inbox);
+    h.select(u"a"_s);
+    QCOMPARE(h.status(u"a"_s), ServiceStatus::Active);      // The page of the check is well.
+}
+
+void LifecycleTest::openingTheAppTakesItsCheckOver()
+{
+    const QUrl folder(u"https://mail.google.com/mail/u/0/#spam"_s);
+    for (int stage = 0; stage < 4; ++stage)
+    {
+        Checked h;
+        FakeWebView* const page = h.look();
+        if (stage > 0) { page->reportCommit(stage == 1 ? SignIn : Inbox); }
+        if (stage == 3) { page->reportUrl(folder); page->reportAudible(true); }
+        h.changed.clear();
+        h.select(u"a"_s);
+        QVERIFY(!h.manager->isLooking(u"a"_s));
+        QCOMPARE(h.created, QStringList { u"a"_s });        // No second page, and this one where it was.
+        QVERIFY(h.closing.isEmpty());
+        QCOMPARE(h.views.live, 2);
+        QCOMPARE(h.view(u"a"_s), page);
+        QCOMPARE(h.manager->activeView(), page);
+        QCOMPARE(h.shown.last(), page);
+        QCOMPARE(page->loads, QList<QUrl> { Mail });
+        QCOMPARE(page->mutes, (QList<bool> { true, false }));
+        QCOMPARE(page->zooms.size(), 1);
+        QVERIFY(h.changed.contains(u"a"_s));
+        const ServiceState state = h.manager->state(u"a"_s);
+        QCOMPARE(state.status, stage == 0 ? ServiceStatus::Loading : ServiceStatus::Active);
+        QCOMPARE(state.blank, stage == 0);
+        QCOMPARE(state.signedOut, stage == 1);
+        QVERIFY(state.woken && state.hasView && !state.manuallySlept);
+        h.manager->endLook(u"a"_s, LookEnd::SignedOut);     // Too late.
+        QCOMPARE(h.manager->state(u"a"_s), state);
+
+        page->reportCommit(Inbox);
+        page->reportAudible(false);
+        QCOMPARE(h.status(u"a"_s), ServiceStatus::Active);
+        QCOMPARE(h.manager->landingUrl(u"a"_s), Inbox);
+        page->reportUrl(folder);
+        h.select(u"b"_s);
+        h.advance(10 * Minute);
+        QVERIFY(h.asleep(u"a"_s) && h.looksClosed.isEmpty());
+        QCOMPARE(h.opensAt(), folder);
+    }
+}
+
+void LifecycleTest::aCheckThatIsOpenedIsAPageLikeAnyOther()
+{
+    Checked h;
+    FakeWebView* const page = h.look();
+    h.manager->popupOpened(u"a"_s);                         // A file is being saved, say. It counts on.
+    h.select(u"a"_s);
+    page->reportFailure(LoadFailure::Network, u"net::ERR_FAILED"_s);
+    Harness::pump();
+    QVERIFY(h.looksBroken.isEmpty());
+    QCOMPARE(h.status(u"a"_s), ServiceStatus::Error);
+    h.advance(5 * Second);
+    QCOMPARE(page->loads, (QList<QUrl> { Mail, Mail }));
+    page->reportCommit(Inbox);
+    h.select(u"b"_s);
+    h.advance(60 * Minute);
+    QCOMPARE(h.protection(u"a"_s), Protection::Popup);
+    h.manager->popupClosed(u"a"_s);
+    h.advance(0);
+    QVERIFY(h.asleep(u"a"_s));
+
+    // One that ends without a document, such as an address that only starts a download, is over when it is over.
+    FakeWebView* const second = h.look();
+    second->reportLoading(false);
+    Harness::pump();
+    h.select(u"a"_s);
+    QVERIFY(!h.manager->state(u"a"_s).blank);
+}
+
+void LifecycleTest::stayAwakeTakesTheCheckOver()
+{
+    for (const bool isSignedOut : { false, true })
+    {
+        Checked h;
+        h.select(u"a"_s);
+        h.select(u"b"_s);
+        QVERIFY(h.manager->sleep(u"a"_s));                  // By hand, and it can be checked all the same.
+        Harness::pump();
+        h.created.clear();
+        h.closing.clear();
+        FakeWebView* const page = h.look();
+        page->reportCommit(isSignedOut ? SignIn : Inbox);
+        h.service(u"a"_s).keepAlive = true;
+        h.sync();
+        QVERIFY(!h.manager->isLooking(u"a"_s));
+        QCOMPARE(h.created, QStringList { u"a"_s });
+        QCOMPARE(h.view(u"a"_s), page);
+        QCOMPARE(page->mutes, (QList<bool> { true, false }));
+        QCOMPARE(h.protection(u"a"_s), isSignedOut ? Protection::None : Protection::KeepAlive);
+        h.advance(60 * Minute);
+        QCOMPARE(h.asleep(u"a"_s), isSignedOut);
+        QCOMPARE(h.manager->state(u"a"_s).signedOut, isSignedOut);
+    }
+}
+
+void LifecycleTest::whatEndsACheck()
+{
+    const auto afterwards = [](const std::function<void(Checked&)>& end, bool isCommitted)
+    {
+        Checked h;
+        FakeWebView* const page = h.look();
+        if (isCommitted) { page->reportCommit(SignIn); }
+        end(h);
+        Harness::pump();
+        QStringList said;
+        if (h.manager->isLooking(u"a"_s) || h.views.live != h.manager->loadedIds().size()) { said.append(u"still there"_s); }
+        if (h.manager->view(u"a"_s)) { said.append(u"an ordinary page"_s); }
+        if (h.looksClosed != QStringList { u"a"_s } || !h.looksBroken.isEmpty()) { said.append(u"told wrongly"_s); }
+        if (h.manager->state(u"a"_s).signedOut) { said.append(u"signed out"_s); }
+        if (!h.idleProfiles.contains(u"a"_s)) { said.append(u"the profile is held"_s); }
+        h.advance(60 * Minute);
+        if (h.manager->view(u"a"_s) || h.views.live != 1) { said.append(u"came back"_s); }
+        return said.join(u", "_s);
+    };
+    for (const bool isCommitted : { false, true })
+    {
+        QCOMPARE(afterwards([](Checked& h) { h.manager->endLook(u"a"_s); }, isCommitted), QString());
+        QCOMPARE(afterwards([](Checked& h) { h.service(u"a"_s).enabled = false; h.sync(); }, isCommitted), QString());
+        QCOMPARE(afterwards([](Checked& h) { h.config.services.removeFirst(); h.sync(); }, isCommitted), QString());
+        QCOMPARE(afterwards([](Checked& h) { h.service(u"a"_s).shortChecks = false; h.sync(); }, isCommitted), QString());
+        QCOMPARE(afterwards([](Checked& h) { h.service(u"a"_s).url = Inbox; h.sync(); }, isCommitted), QString());
+        QCOMPARE(afterwards([](Checked& h) { h.manager->lock({ u"a"_s }); }, isCommitted), QString());
+        QCOMPARE(afterwards([](Checked& h) { h.manager->lock({ u"a"_s }); h.manager->unlock({ u"a"_s }); }, isCommitted), QString());
+        QCOMPARE(afterwards([](Checked& h)
+        {
+            QStringList closed { u"not called"_s };
+            QVERIFY(h.manager->reopenPages([&] { closed = h.closing; }));
+            QCOMPARE(closed, (QStringList { u"a"_s, u"b"_s }));
+        }, isCommitted), QString());
+    }
+
+    // An engine that can't start again now leaves the check alone, too.
+    Checked h;
+    QVERIFY(h.look());
+    h.view(u"b"_s)->reportAudible(true);
+    QVERIFY(!h.manager->reopenPages([] {}));
+    QVERIFY(h.manager->isLooking(u"a"_s));
+    // And nobody hears of the end of the program.
+    h.manager.reset();
+    QCOMPARE(h.views.live, 0);
+    QVERIFY(h.closing.isEmpty() && h.looksBroken.isEmpty());
+}
+
+void LifecycleTest::aBrokenCheckIsToldOnceAndNotRepeated()
+{
+    const QList<std::function<void(FakeWebView&)>> faults {
+        [](FakeWebView& page) { page.reportFailure(LoadFailure::Network, u"net::ERR_FAILED"_s); },
+        [](FakeWebView& page) { page.reportFailure(LoadFailure::InUse, QString()); },
+        [](FakeWebView& page) { page.reportCommit(SignIn); page.reportCrash(u"crashed"_s); },
+        [](FakeWebView& page) { page.reportCrash(u"crashed"_s); page.reportFailure(LoadFailure::Other, QString()); },
+        [](FakeWebView& page) { page.reportCommit(Inbox); page.reportRefusal(); },
+    };
+    for (const bool atOnce : { false, true })
+    {
+        for (const auto& fault : faults)
+        {
+            Checked h;
+            const ServiceState before = h.manager->state(u"a"_s);
+            const auto made = connect(h.manager.get(), &ServiceManager::viewCreated, h.manager.get(), [&fault, atOnce](const QString&, WebView* view)
+            {
+                auto* const page = static_cast<FakeWebView*>(view);
+                if (atOnce) { page->onLoad = [page, &fault] { fault(*page); }; }
+            });
+            connect(h.manager.get(), &ServiceManager::lookBroke, h.manager.get(), [&h]
+            {
+                // Whoever counts checks hears that it broke before he hears that it is over.
+                QVERIFY(h.looksClosed.isEmpty());
+            });
+            QVERIFY(h.manager->look(u"a"_s));
+            disconnect(made);
+            if (!atOnce) { fault(*h.views.last()); }
+            QCOMPARE(h.looksBroken, QStringList { u"a"_s });
+            QCOMPARE(h.looksClosed, QStringList { u"a"_s });
+            Harness::pump();
+            QVERIFY(!h.manager->isLooking(u"a"_s));
+            QCOMPARE(h.manager->state(u"a"_s), before);
+            QVERIFY(h.changed.isEmpty());
+            QCOMPARE(h.views.destroyedWhileBusy, 0);
+            h.advance(60 * Minute);
+            h.manager->retryFailed();
+            Harness::pump();
+            QCOMPARE(h.created.size(), 1);
+            QCOMPARE(h.looksBroken.size(), 1);
+            QCOMPARE(h.idleProfiles, QStringList { u"a"_s });
+            QCOMPARE(h.opensAt(), Checked::Deep);
+        }
+    }
+
+    Checked h;
+    h.factoryFailures = 1;
+    QVERIFY(h.manager->look(u"a"_s));
+    QCOMPARE(h.looksBroken, QStringList { u"a"_s });
+    QVERIFY(h.closing.isEmpty() && h.changed.isEmpty() && !h.manager->isLooking(u"a"_s));
+    QVERIFY(h.look());
+}
+
+void LifecycleTest::aCheckThatIsNotThereYetIsNotTakenOver()
+{
+    FakeWebViews views;
+    HubConfig config;
+    config.services = { makeChecked(u"a"_s), makeService(u"b"_s) };
+    config.settings.activeServiceId = u"b"_s;
+    std::unique_ptr<ServiceManager> manager;
+    manager = std::make_unique<ServiceManager>(
+        [&](const Service& service) -> std::unique_ptr<WebView>
+        {
+            auto view = std::make_unique<FakeWebView>(views, service);
+            // Opened while the engine is still making the page of the check.
+            if (manager->isLooking(u"a"_s)) { config.settings.activeServiceId = u"a"_s; manager->sync(config); }
+            return view;
+        },
+        [] { return qint64(0); });
+    manager->sync(config);
+    QVERIFY(manager->look(u"a"_s));
+    Harness::pump();
+    QVERIFY(!manager->isLooking(u"a"_s));
+    QCOMPARE(views.live, 2);
+    QCOMPARE(views.created, 3);
+    const auto* const page = static_cast<FakeWebView*>(manager->activeView());
+    QVERIFY(page && page->mutes.isEmpty());
+    QCOMPARE(page->loads, QList<QUrl> { Mail });
+}
+
+void LifecycleTest::aPageThatOpensWhileACheckClosesIsNone()
+{
+    Checked h;
+    const WebView* const page = h.look();
+    QList<bool> isLook;
+    connect(h.manager.get(), &ServiceManager::viewCreated, h.manager.get(), [&](const QString&, WebView* made)
+    {
+        isLook.append(h.manager->isLook(made));
+    });
+    connect(h.manager.get(), &ServiceManager::viewClosing, h.manager.get(), [&]
+    {
+        h.select(u"a"_s);
+        QVERIFY(h.manager->isLook(page));                   // Whoever hears of its end after this one still knows.
+    });
+    h.manager->endLook(u"a"_s);
+    QVERIFY(!h.manager->isLook(page));                      // The next page may get the same address in memory.
+    Harness::pump();
+    QCOMPARE(isLook, QList<bool> { false });
+    QCOMPARE(h.view(u"a"_s)->mutes, QList<bool>());
+    QVERIFY(!h.manager->isLook(h.view(u"a"_s)) && !h.manager->isLook(nullptr));
+}
+
+void LifecycleTest::aCheckedAppSleepsEvenWhenIdleAppsDoNot()
+{
+    Harness h({ makeChecked(u"a"_s), makeService(u"b"_s), makeChecked(u"c"_s), makeService(u"d"_s) });
+    QSignalSpy spare(h.manager.get(), &ServiceManager::spareAppsChanged);
+    h.config.settings.memorySaver = false;
+    h.service(u"c"_s).keepAlive = true;                     // That wins.
+    for (const QString& id : { u"b"_s, u"c"_s, u"d"_s }) { h.select(id); }
+    QCOMPARE(spare.size(), 1);                              // A computer that is short of memory can have it earlier.
+    h.view(u"a"_s)->guest.draft = true;
+    h.advance(10 * Minute);
+    QCOMPARE(h.protection(u"a"_s), Protection::Draft);      // What holds any app holds this one.
+    h.view(u"a"_s)->guest.draft = false;
+    h.advance(10 * Minute);
+    QVERIFY(h.asleep(u"a"_s));
+    QCOMPARE(h.manager->loadedIds(), (QStringList { u"b"_s, u"c"_s, u"d"_s }));
+
+    // It is not opened again for that.
+    h.manager->lock({ u"a"_s });
+    h.manager->unlock({ u"a"_s });
+    h.advance(60 * Minute);
+    QCOMPARE(h.manager->loadedIds(), (QStringList { u"b"_s, u"c"_s, u"d"_s }));
+
+    // Nor when it starts over, which happens once, also if a check comes between.
+    const QUrl company(u"https://portal.example.org/"_s);
+    for (const bool isCheck : { false, true })
+    {
+        h.views.all.clear();
+        if (isCheck) { QVERIFY(h.manager->look(u"a"_s)); } else { h.select(u"a"_s); }
+        h.views.last()->reportCommit(SignIn);
+        h.views.last()->reportCommit(company);
+        h.select(u"a"_s);
+        h.select(u"d"_s);
+        h.advance(10 * Minute);
+        QCOMPARE(h.manager->loadedIds(), (QStringList { u"b"_s, u"c"_s, u"d"_s }));
+    }
+    h.select(u"a"_s);
+    QCOMPARE(h.view(u"a"_s)->loads, QList<QUrl> { company });
+
+    // Without the checks it is like the others.
+    h.service(u"a"_s).shortChecks = false;
+    h.select(u"a"_s);
+    h.select(u"d"_s);
+    h.advance(60 * Minute);
+    QCOMPARE(h.views.live, 4);
+}
+
 // ---- Random operations ----------------------------------------------------------------------------------------
 
 namespace
@@ -2979,6 +3495,14 @@ void addSeeds()
 
 const QStringList RandomIds { u"a"_s, u"b"_s, u"c"_s, u"d"_s, u"e"_s, u"f"_s };
 
+/** Every second one is an app that can be checked. */
+Service makeRandom(const QString& id, bool keepAlive, bool isChecked)
+{
+    Service service = isChecked ? makeChecked(id) : makeService(id);
+    service.keepAlive = keepAlive;
+    return service;
+}
+
 /** The rules in their simplest form, for pages that answer at once and have nothing to protect. */
 struct Model
 {
@@ -2986,6 +3510,9 @@ struct Model
     {
         bool enabled = true;
         bool keepAlive = false;
+        bool isGmail = false;
+        bool shortChecks = false;     ///< And it can be checked.
+        bool looking = false;         ///< The page of a check is there. Then there is no other one.
         bool loaded = false;
         bool manual = false;
         int popups = 0;
@@ -3002,14 +3529,21 @@ struct Model
         {
             const bool selected = id == active;
             if (selected) { app.manual = false; }
-            if (!app.enabled) { app.loaded = false; continue; }
+            if (!app.enabled) { app.loaded = app.looking = false; continue; }
+            if (app.looking && (selected || app.keepAlive))
+            {
+                app.looking = false;
+                app.loaded = true;                          // Since the check began.
+                app.manual = false;
+            }
+            if (!app.shortChecks) { app.looking = false; }
             if (!app.loaded && (selected || (app.keepAlive && !app.manual)))
             {
                 app.loaded = true;
                 app.manual = false;
                 app.since = now;
             }
-            const bool held = selected || app.keepAlive || app.popups > 0 || !saver;
+            const bool held = selected || app.keepAlive || app.popups > 0 || (!saver && !app.shortChecks);
             if (app.loaded && !held && now - app.since >= 10 * Minute) { app.loaded = false; }
         }
     }
@@ -3019,6 +3553,11 @@ struct Model
         QStringList ids;
         for (const auto& [id, app] : apps) { if (app.loaded) { ids.append(id); } }
         return ids;
+    }
+
+    int checks() const
+    {
+        return static_cast<int>(std::ranges::count_if(apps, [](const auto& item) { return item.second.looking; }));
     }
 };
 
@@ -3032,6 +3571,8 @@ void LifecycleTest::randomOperationsMatchTheModel()
     QRandomGenerator random(seed);
     Harness h({});
     Model model;
+    int checks = 0;
+    int takenOver = 0;
 
     for (int operation = 0; operation < 1'000; ++operation)
     {
@@ -3039,8 +3580,24 @@ void LifecycleTest::randomOperationsMatchTheModel()
         const auto known = model.apps.find(id);
         const bool exists = known != model.apps.end();
         const QString previous = model.active;
-        switch (random.bounded(12))
+        switch (random.bounded(15))
         {
+        case 12:
+        case 13:
+        {
+            QVERIFY(exists || !h.manager->look(id));
+            for (auto& [name, app] : model.apps)
+            {
+                const bool expected = app.enabled && app.shortChecks && !app.keepAlive && !app.loaded && !app.looking && app.popups == 0;
+                QCOMPARE(h.manager->look(name), expected);
+                if (expected) { app.looking = true; app.since = h.time; ++checks; }
+            }
+            break;
+        }
+        case 14:
+            if (exists) { known->second.looking = false; }
+            h.manager->endLook(id, random.bounded(2) == 0 ? LookEnd::Plain : LookEnd::ToHome);
+            break;
         case 0:
         case 1:
         case 2:
@@ -3073,6 +3630,8 @@ void LifecycleTest::randomOperationsMatchTheModel()
             if (!exists) { break; }
             h.service(id).keepAlive = !h.service(id).keepAlive && random.bounded(2) == 0;
             known->second.keepAlive = h.service(id).keepAlive;
+            h.service(id).shortChecks = random.bounded(4) != 0;
+            known->second.shortChecks = known->second.isGmail && h.service(id).shortChecks;
             break;
         case 10:
             if (exists && random.bounded(3) != 0) { break; }
@@ -3084,9 +3643,11 @@ void LifecycleTest::randomOperationsMatchTheModel()
             else
             {
                 const bool keepAlive = random.bounded(4) == 0;
-                h.config.services.append(makeService(id, Home, keepAlive));
+                const bool isChecked = random.bounded(2) == 0;
+                h.config.services.append(makeRandom(id, keepAlive, isChecked));
                 Model::App app;
                 app.keepAlive = keepAlive;
+                app.isGmail = app.shortChecks = isChecked;
                 app.since = h.time;
                 model.apps.emplace(id, app);
             }
@@ -3108,21 +3669,26 @@ void LifecycleTest::randomOperationsMatchTheModel()
         {
             left->second.since = h.time;
         }
+        const auto closed = h.looksClosed.size();
+        const int before = model.checks();
         h.manager->sync(h.config);
         h.manager->tick();
         Harness::pump();
         model.apply(h.time);
+        takenOver += before - model.checks() - static_cast<int>(h.looksClosed.size() - closed);
 
         QCOMPARE(h.manager->loadedIds(), model.loaded());
-        QCOMPARE(h.views.live, model.loaded().size());
+        QCOMPARE(h.views.live, model.loaded().size() + model.checks());
         QCOMPARE(h.created.size() - h.closing.size(), h.views.live);
         QCOMPARE(h.manager->activeView(), model.active.isEmpty() ? nullptr : h.manager->view(model.active));
         for (const auto& [name, app] : model.apps)
         {
             QCOMPARE(h.manager->state(name).manuallySlept, app.manual);
+            QCOMPARE(h.manager->isLooking(name), app.looking);
         }
     }
     QVERIFY(h.views.created > 50); // The sequence really did load and release a lot.
+    QVERIFY(checks > 5 && takenOver > 0 && !h.looksClosed.isEmpty());
     h.manager.reset();
     QCOMPARE(h.views.live, 0);
 }
@@ -3138,6 +3704,7 @@ void LifecycleTest::misbehavingPagesNeverLeak()
     int depth = 0;
 
     std::function<void()> operate;
+    const std::function<void()> interfereNow = [&] { if (depth < 4) { operate(); } };
     const auto script = [&random](FakeWebView& page)
     {
         page.reply = random.bounded(3) == 0 ? FakeWebView::Reply::Later : FakeWebView::Reply::AtOnce;
@@ -3158,8 +3725,12 @@ void LifecycleTest::misbehavingPagesNeverLeak()
         // Any page may speak, also one that was closed and waits to be deleted.
         h.views.all.removeAll(nullptr);
         FakeWebView* const page = h.views.all.isEmpty() ? nullptr : h.views.at(random.bounded(h.views.all.size()));
-        switch (random.bounded(20))
+        switch (random.bounded(24))
         {
+        case 20:
+        case 21: h.manager->look(id); break;
+        case 22: h.manager->endLook(id, LookEnd(random.bounded(3))); break;
+        case 23: if (random.bounded(8) == 0) { h.manager->reopenPages(interfereNow); } break;
         case 0:
         case 1:
         case 2: h.config.settings.activeServiceId = id; h.manager->sync(h.config); break;
@@ -3171,7 +3742,7 @@ void LifecycleTest::misbehavingPagesNeverLeak()
         case 8:
             if (exists && random.bounded(3) != 0) { break; }
             if (exists) { h.config.services.erase(known); announced.erase(id); }
-            else { h.config.services.append(makeService(id, Home, random.bounded(2) == 0)); }
+            else { h.config.services.append(makeRandom(id, random.bounded(2) == 0, random.bounded(2) == 0)); }
             h.manager->sync(h.config);
             break;
         case 9: h.manager->reloadActive(random.bounded(2) == 0); break;
@@ -3203,6 +3774,7 @@ void LifecycleTest::misbehavingPagesNeverLeak()
     QObject::connect(manager, &ServiceManager::viewClosing, manager, interfere);
     QObject::connect(manager, &ServiceManager::activeViewChanged, manager, interfere);
     QObject::connect(manager, &ServiceManager::profileIdle, manager, interfere);
+    QObject::connect(manager, &ServiceManager::lookBroke, manager, interfere);
     QObject::connect(manager, &ServiceManager::stateChanged, manager, [&](const QString& id)
     {
         announced[id] = manager->state(id);
@@ -3214,7 +3786,8 @@ void LifecycleTest::misbehavingPagesNeverLeak()
         operate();
         Harness::pump();
         QCOMPARE(depth, 0);
-        QCOMPARE(h.views.live, h.manager->loadedIds().size());
+        const auto checks = std::ranges::count_if(h.config.services, [&](const Service& service) { return h.manager->isLooking(service.id); });
+        QCOMPARE(h.views.live, h.manager->loadedIds().size() + checks);
         QCOMPARE(h.created.size() - h.closing.size(), h.views.live);
         QCOMPARE(h.views.destroyedWhileBusy, 0);
         QCOMPARE(h.shown.isEmpty() ? nullptr : h.shown.last().data(), h.manager->activeView());
@@ -3229,7 +3802,7 @@ void LifecycleTest::misbehavingPagesNeverLeak()
     // However badly the pages behaved, without anything to protect them every idle app is gone in the end.
     disconnect(manager, nullptr, manager, nullptr);
     h.config.settings.activeServiceId.clear();
-    for (Service& service : h.config.services) { service.keepAlive = false; }
+    for (Service& service : h.config.services) { service.keepAlive = service.shortChecks = false; } // And no check is left.
     h.config.settings.memorySaver = true;
     h.sync();
     for (const QString& id : RandomIds)

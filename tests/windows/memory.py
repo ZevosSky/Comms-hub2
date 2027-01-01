@@ -32,6 +32,7 @@ All processes count: what the program has started and what names its folder on t
 
 Lines begin with "run" for a figure, "draws" for what a program draws with, "note" for what is only told, and "WRONG". There is no figure
 if a page did not come up, does not answer, is not the one that is shown, or if a process is missing, and then the exit code is not 0.
+At the end of a "run", and in the table, stands each kind of process with its number and its "private/asked for".
 Beside the figures lies a picture of the screen for each program, with ten pages awake, or of the moment when something was wrong.
 
 What it cannot say: the build machine has no graphics card. With one, memory of its driver is added in both programs, and nobody has
@@ -197,7 +198,7 @@ class Run:
         self.figures[state] = one
         say("run", f"{self.number} {self.program}, {state:13s} private {one['private']:6.1f} ({one['least']:.1f}-{one['most']:.1f}), asked for {one['asked for']:6.1f}, "
             f"shared {shared:5.1f}, together {one['together']:6.1f}, files {files:5.1f}; whole PC {one['whole PC']:+.0f}, asked for {one['whole PC asked for']:+.0f}; "
-            f"page {one['page'][0]}x{one['page'][1]}; " + ", ".join(f"{count:.0f} {kind} {private:.1f}" for kind, (count, private, _) in kinds.items()))
+            f"page {one['page'][0]}x{one['page'][1]}; " + ", ".join(f"{count:.0f} {kind} {private:.1f}/{asked:.1f}" for kind, (count, private, asked) in kinds.items()))
 
     def ladder(self):
         # In front from the beginning: a page behind another window counts as hidden.
@@ -344,14 +345,15 @@ def table(folder):
             more = [one["runs"]["new"]["states"][state][name] - one["runs"]["old"]["states"][state][name] for one in rounds if len(one["runs"]) == 2]
             print(f"{state if name == FIGURES[0] else '':14s} {name:18s} {spread(values['old']):>18s} {spread(values['new']):>18s} {spread(more, '+') if more else '-':>18s}")
         print()
-    print("Private memory by the kind of process, the middle of the runs. \"program\" is the one that was started, \"browser\" Edge's own.")
+    print("By the kind of process, private/asked for, the middle of the runs. \"program\" is the one that was started, \"browser\" Edge's own.")
     for state in STATES:
         for program in PROGRAMS:
             kinds = sorted({kind for run in runs[program] for kind in run["states"][state]["kinds"]})
             parts = []
             for kind in kinds:
                 ones = [run["states"][state]["kinds"].get(kind, [0, 0, 0]) for run in runs[program]]
-                parts.append(f"{statistics.median(one[0] for one in ones):.0f} {kind} {statistics.median(one[1] for one in ones):.0f}")
+                count, private, asked = (statistics.median(one[i] for one in ones) for i in range(3))
+                parts.append(f"{count:.0f} {kind} {private:.0f}/{asked:.0f}")
             print(f"{state:14s} {program} {', '.join(parts)}")
     print()
     print("What they draw with. There is no graphics card in this machine. d3d10warp.dll is Windows' simulation of one, vk_swiftshader.dll the browser's.")

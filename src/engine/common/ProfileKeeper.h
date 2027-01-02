@@ -177,6 +177,12 @@ public:
     void emptied(const QString& profile);                   ///< Its cookies were deleted, ours with them.
     void lost(const void* browser);                         ///< Its process has ended, and every page with it.
     void letCrashedGo();                                    ///< They no longer wait for a successor.
+    struct Closed
+    {
+        QString profile;
+        qint64 agoMs = 0;
+    };
+    std::optional<Closed> lastClosed() const;               ///< The page that Edge was last told to close. Should its browser break, that may be why.
 
     /** Edge takes up to half a minute to write new cookies. This has every open profile write now, and copies. `done` runs once. */
     void writeAll(std::function<void()> done);
@@ -271,7 +277,8 @@ private:
     bool hasPage(const QString& name, const void* browser) const; ///< So that another one shares the profile with it.
     static const Page* oldPage(const Profile& profile, const void* browser); ///< One that nobody has any more.
     /** Takes the first of these pages out of the list and closes it. */
-    static bool closeFirst(Profile& profile, const std::function<bool(const Page& page)>& which);
+    bool closeFirst(const QString& name, const std::function<bool(const Page& page)>& which);
+    void closeNow(const QString& name, KeptPage& page);
     Opening* current(const QString& name, quint64 step);
     quint64 nextStep(Opening& opening);
 
@@ -331,6 +338,8 @@ private:
     std::map<QString, Profile> m_profiles;                  ///< One entry for each profile that was ever used. None goes, so references stay good.
     quint64 m_last = 0;                                     ///< Names wishes, pages and steps.
     std::optional<qint64> m_slowSince;                      ///< When a browser was last too slow to write.
+    QString m_lastClosed;                                   ///< The profile of that page, and when.
+    qint64 m_lastClosedAt = 0;
 };
 
 } // namespace hub

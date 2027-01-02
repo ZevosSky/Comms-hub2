@@ -18,6 +18,7 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QRegularExpression>
 #include <QScopeGuard>
 #include <QTemporaryDir>
 #include <QTest>
@@ -202,9 +203,11 @@ struct Edge
                            }
                            return made->Invoke(S_OK, controller.as<ICoreWebView2Controller>());
                        });
+        environment.tells(&ICoreWebView2Environment5::add_BrowserProcessExited, browserExited);
         controller.gives(&ICoreWebView2Controller::get_CoreWebView2, page);
         controller.on(&ICoreWebView2Controller::Close, [this] { wasClosedInEvent = wasClosedInEvent || isInEvent; return S_OK; });
         page.gives(&ICoreWebView2::get_Settings, settings);
+        page.gives(&ICoreWebView2::get_BrowserProcessId, Process);
         page.gives(&ICoreWebView2_13::get_Profile, profile);
         profile.gives(&ICoreWebView2Profile::get_ProfileName, Profile);
         page.tells(&ICoreWebView2::add_ProcessFailed, processFailed);
@@ -278,6 +281,15 @@ struct Edge
         event([&] { processFailed->Invoke(page.as<ICoreWebView2>(), args.as<ICoreWebView2ProcessFailedEventArgs>()); });
     }
 
+    /** What the environment says once the browser and all of its helpers have gone. */
+    void browserEnds(COREWEBVIEW2_BROWSER_PROCESS_EXIT_KIND kind, UINT32 process = Process)
+    {
+        Fake args;
+        args.gives(&ICoreWebView2BrowserProcessExitedEventArgs::get_BrowserProcessExitKind, kind);
+        args.gives(&ICoreWebView2BrowserProcessExitedEventArgs::get_BrowserProcessId, process);
+        event([&] { browserExited->Invoke(environment.as<ICoreWebView2Environment>(), args.as<ICoreWebView2BrowserProcessExitedEventArgs>()); });
+    }
+
     /** Whether the page may go there. `form`: with one that it sends. */
     bool mayGo(COREWEBVIEW2_NAVIGATION_KIND kind, bool form)
     {
@@ -349,6 +361,7 @@ struct Edge
     }
 
     static inline Edge* s_edge = nullptr;
+    static constexpr UINT32 Process = 4711;
 
     Fake environment;
     Fake options { S_OK };
@@ -371,6 +384,7 @@ struct Edge
     ComPtr<ICoreWebView2ContentLoadingEventHandler> contentLoading;
     ComPtr<ICoreWebView2NavigationCompletedEventHandler> navigationCompleted;
     ComPtr<ICoreWebView2BasicAuthenticationRequestedEventHandler> passwordRequested;
+    ComPtr<ICoreWebView2BrowserProcessExitedEventHandler> browserExited;
     ComPtr<ICoreWebView2ProcessFailedEventHandler> processFailed;
     ComPtr<ICoreWebView2PermissionRequestedEventHandler> permissionRequested;
     ComPtr<ICoreWebView2ScriptDialogOpeningEventHandler> scriptDialogOpening;
@@ -494,6 +508,8 @@ private slots:
     void notificationIsReportedOnce();
     void pageEnds_data();
     void pageEnds();
+    void aBrowserThatBreaksIsToldOnce_data();
+    void aBrowserThatBreaksIsToldOnce();
     void aReloadSendsNoFormUnasked();
     void profileIsDeleted();
     void theFolderIsForUsAlone();
@@ -649,6 +665,7 @@ void TestEdge::pageEnds()
     }
 
     for (Fake* const one : edge.ofThePage()) { one->watch(); }
+    if (isLost) { QTest::ignoreMessage(QtWarningMsg, QRegularExpression(u"^"_s + QLatin1StringView(BrowserBroke))); }
     for (const auto process : std::as_const(processes)) { edge.processEnds(process); }
     if (isLost) { edge.answer(E_FAIL); }
     QCOMPARE(edge.calls(), 0);
@@ -666,6 +683,52 @@ void TestEdge::pageEnds()
     QCOMPARE(edge.controller.calls(&ICoreWebView2Controller::Close), 1);
     QVERIFY(!edge.wasClosedInEvent);
     for (const Fake* const one : edge.ofThePage()) { QVERIFY(!one->isHeld()); }
+#endif
+}
+
+void TestEdge::aBrowserThatBreaksIsToldOnce_data()
+{
+    QTest::addColumn<bool>("isSlept"); // Its page was put to sleep before, so only the environment is left to report it.
+    QTest::addColumn<bool>("pageFirst");
+    QTest::addColumn<bool>("isWell");
+    QTest::newRow("first the page says so") << false << true << false;
+    QTest::newRow("last the page says so") << false << false << false;
+    QTest::newRow("after its last page was closed") << true << false << false;
+    QTest::newRow("as it should, after its last page was closed") << true << false << true;
+}
+
+/** The tests with a real Edge have nothing but this line to tell them that the program had to open its pages anew. */
+void TestEdge::aBrowserThatBreaksIsToldOnce()
+{
+#ifdef Q_OS_WIN
+    QFETCH(const bool, isSlept);
+    QFETCH(const bool, pageFirst);
+    QFETCH(const bool, isWell);
+    const QString begins = u"^Edge's main process ended by itself \\(process 4711\\), "_s;
+    QTest::failOnWarning();
+    QTemporaryDir folder;
+    Edge edge;
+    edge.page.on(&ICoreWebView2::Navigate, [](LPCWSTR) { return S_OK; });
+    Delegate delegate;
+    const auto runtime = std::make_shared<Runtime>(Edge::loader(), folder.path());
+    auto view = std::make_unique<View>(runtime, QString::fromWCharArray(Profile), Service {}, delegate);
+    view->load(QUrl(QString::fromWCharArray(Address)));
+    QTRY_COMPARE(edge.page.calls(&ICoreWebView2::Navigate), 1);
+    if (isSlept)
+    {
+        view.reset();
+        QTRY_COMPARE((edge.answer(S_OK), edge.controller.calls(&ICoreWebView2Controller::Close)), 1);
+    }
+    if (!isWell)
+    {
+        const QString closed = isSlept ? u"\\d+ ms after a page of app-edge was closed$"_s : u"before any page was closed$"_s;
+        QTest::ignoreMessage(QtWarningMsg, QRegularExpression(begins + closed));
+    }
+    if (pageFirst) { edge.processEnds(COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED); }
+    edge.browserEnds(isWell ? COREWEBVIEW2_BROWSER_PROCESS_EXIT_KIND_NORMAL : COREWEBVIEW2_BROWSER_PROCESS_EXIT_KIND_FAILED);
+    QCoreApplication::processEvents();                      // Our part of that is queued.
+    if (!isSlept && !pageFirst) { edge.processEnds(COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED); }
+    QCoreApplication::processEvents();
 #endif
 }
 

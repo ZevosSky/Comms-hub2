@@ -374,7 +374,12 @@ void Runtime::onEnvironment(HRESULT result, ICoreWebView2Environment* environmen
     m_browser->events.add(m_browser->environment, &ICoreWebView2Environment5::add_BrowserProcessExited,
         [queued, reporting = std::weak_ptr<Browser>(m_browser)](ICoreWebView2Environment*, ICoreWebView2BrowserProcessExitedEventArgs* args)
         {
-            if (const auto browser = reporting.lock()) { args->get_BrowserProcessId(&browser->ended); }
+            if (const auto browser = reporting.lock())
+            {
+                args->get_BrowserProcessId(&browser->ended);
+                browser->hasBroken = readValue(args, &ICoreWebView2BrowserProcessExitedEventArgs::get_BrowserProcessExitKind,
+                                               COREWEBVIEW2_BROWSER_PROCESS_EXIT_KIND_NORMAL) == COREWEBVIEW2_BROWSER_PROCESS_EXIT_KIND_FAILED;
+            }
             queued(&Runtime::onProcessEnded);
         });
     emit environmentReady();
@@ -395,8 +400,20 @@ void Runtime::onNewVersion(Browser& browser)
     if (isOutdated()) { emit outdated(); }
 }
 
+/** Both the pages and the environment report it, in any order. Without a page it is the environment alone, and nobody if the only page was just being
+ *  made: that gives the environment up. */
+void Runtime::tellThatItBroke(Browser& browser, UINT32 process) const
+{
+    if (std::exchange(browser.told, process) == process) { return; }
+    static const QLoggingCategory signIns("hub.signins", QtInfoMsg);
+    const std::optional<ProfileKeeper::Closed> last = m_profiles->lastClosed();
+    qCWarning(signIns).noquote() << BrowserBroke << u"(process %1),"_s.arg(process)
+        << (last ? u"%1 ms after a page of %2 was closed"_s.arg(QString::number(last->agoMs), last->profile) : u"before any page was closed"_s);
+}
+
 void Runtime::onProcessEnded(Browser& browser)
 {
+    if (browser.hasBroken) { tellThatItBroke(browser, browser.ended); }
     // Pages that nobody uses any more are still open in there, and nobody else would hear that they have gone with it.
     if (browser.life.ended(browser.ended)) { m_profiles->lost(&browser); }
     if (browser.life.isRunning()) { return; }
@@ -423,6 +440,7 @@ void Runtime::finishLeaving()
 
 void Runtime::discardEnvironment(const std::shared_ptr<Browser>& broken)
 {
+    if (broken) { tellThatItBroke(*broken, broken->life.process()); }
     m_profiles->lost(broken.get());
     if (m_browser == broken) { forgetEnvironment(); }
 }

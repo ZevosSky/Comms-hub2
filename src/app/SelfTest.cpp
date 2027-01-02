@@ -33,6 +33,7 @@
 #include "boxes/Box.h"
 #include "core/ConfigStore.h"
 #include "core/Version.h"
+#include "engine/common/BrowserLife.h"
 #include "engine/common/StorageLogs.h"
 #include "platform/OwnMemory.h"
 #include "vault/VaultMount.h"
@@ -792,6 +793,9 @@ QString programOf(qint64 pid)
 #endif
 }
 
+/** The browsers that endBrowserOf() has ended. One that ends and is not among them is a fault. */
+QSet<qint64> endedBrowsers;
+
 /** With Windows the browser that this page belongs to, and so every page. Elsewhere that is this program, so only the page's own process. */
 void endBrowserOf(qint64 page)
 {
@@ -806,6 +810,7 @@ void endBrowserOf(qint64 page)
     if (!more || one.th32ParentProcessID == GetCurrentProcessId()) { return; }
     if (const HANDLE browser = OpenProcess(PROCESS_TERMINATE, FALSE, one.th32ParentProcessID))
     {
+        endedBrowsers.insert(one.th32ParentProcessID);
         TerminateProcess(browser, 1);
         CloseHandle(browser);
     }
@@ -933,8 +938,10 @@ private:
     QString closesCleanly();
 
     static void keepNote(QtMsgType type, const QMessageLogContext& context, const QString& message);
+    static QString brokenBrowsers();
 
     static inline QStringList s_notes;
+    static inline QStringList s_breaks;  ///< What the program says when its browser ends.
     static inline QtMessageHandler s_handler = nullptr;
 
     const QString m_a = u"selftest-a"_s;
@@ -1277,8 +1284,17 @@ bool SelfTest::processesGone(const QSet<qint64>& processes)
 /** What the program notes about sign-ins, kept in case the check fails. Everything else goes where it always goes. */
 void SelfTest::keepNote(QtMsgType type, const QMessageLogContext& context, const QString& message)
 {
+    if (message.startsWith(QLatin1StringView(BrowserBroke))) { s_breaks.append(message); }
     if (qstrcmp(context.category, "hub.signins") == 0) { s_notes.append(message); }
     else { s_handler(type, context, message); }
+}
+
+/** The program opens its pages anew when its browser breaks, and every check goes on as if nothing had been. */
+QString SelfTest::brokenBrowsers()
+{
+    QStringList broken = std::exchange(s_breaks, {});
+    for (const qint64 browser : std::as_const(endedBrowsers)) { broken.removeIf([words = u"(process %1)"_s.arg(browser)](const QString& one) { return one.contains(words); }); }
+    return broken.join(u"; "_s);
 }
 
 void SelfTest::check(const QString& name, Check step)
@@ -1299,6 +1315,7 @@ void SelfTest::check(const QString& name, Check step)
         if (!problem.isEmpty()) { problem.prepend(u"opened once more: "_s); }
     }
     if (problem.isEmpty()) { problem = (this->*step)(); }
+    if (const QString broken = brokenBrowsers(); !broken.isEmpty()) { problem = problem.isEmpty() ? broken : broken + u"; "_s + problem; }
     if (!problem.isEmpty()) { ++m_failures; }
     if (!problem.isEmpty() && step == &SelfTest::keepsWhatIsStored && m_lost.isEmpty()) { describeStorageOf(m_b); }
     const QString seconds = QString::number(static_cast<double>(m_clock.elapsed() - start) / 1000.0, 'f', 1);

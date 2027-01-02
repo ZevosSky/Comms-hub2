@@ -28,11 +28,13 @@ import uuid
 
 MARK = "COMMSHUB_STRESS_RUN"
 # It ended, it did not end, it did not answer, or a press did not do its job once. Everything else can be seen and has done no harm.
-SERIOUS = {"crash", "hang", "unfinished", "did not begin", "no-start", "no-quit", "sanitizer", "press-lost", "press-wrong", "clicked-twice", "switch-parity"}
+SERIOUS = {"crash", "hang", "unfinished", "did not begin", "no-start", "no-quit", "sanitizer", "press-lost", "press-wrong", "clicked-twice", "switch-parity", "browser-broke"}
 # In a trace: the window of another program that lay where the step has pressed.
 STRANGERS = ("stranger", "strangerAtSecond")
 MOST_PICTURES = 14                                  # As in tests/windows/Report.h: a log has an end.
 MOST_WORDS = 80
+# The program opens its pages anew then, so nothing else tells. The test ends page processes, and never the browser. See src/engine/common/BrowserLife.h.
+BROKE = re.compile(r"Edge's main process ended by itself.*")
 NOISE = re.compile(r"ERROR: (AddressSanitizer|LeakSanitizer)|runtime error:|^ASSERT|QObject::|QWidget::|QPainter::|QBackingStore|QWindow::", re.M)
 
 
@@ -74,7 +76,8 @@ def run(program, folder, options, limit):
     trace.unlink(missing_ok=True)
     mark = uuid.uuid4().hex
     with open(folder / "output.txt", "wb") as output:
-        program = subprocess.Popen([program, "--folder", str(folder), *options], stdout=output, stderr=subprocess.STDOUT, env={**os.environ, MARK: mark})
+        program = subprocess.Popen([program, "--folder", str(folder), *options], stdout=output, stderr=subprocess.STDOUT,
+                                   env={**os.environ, "QT_FORCE_STDERR_LOGGING": "1", MARK: mark}) # Else Windows gives what it says to a debugger.
         try:
             code = program.wait(limit)
         except subprocess.TimeoutExpired:
@@ -88,6 +91,8 @@ def run(program, folder, options, limit):
         found.append((last, "unfinished", f"Still busy after {limit} s and stopped. If the steps go on until then, it only needs a larger --limit"))
     elif code not in (0, 1):
         found.append((last, "crash" if code != 2 else "did not begin", f"The program ended with {code}"))
+    for match in BROKE.finditer(text):
+        found.append(("?", "browser-broke", match.group().strip()[:300]))
     for match in NOISE.finditer(text):
         line = text[text.rfind("\n", 0, match.start()) + 1:].split("\n", 1)[0]
         rule = "sanitizer" if "anitizer" in line or "runtime error" in line else "message"

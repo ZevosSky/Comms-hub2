@@ -79,7 +79,9 @@ struct Browser
 {
     ComPtr<ICoreWebView2Environment10> environment;
     BrowserLife life;      ///< Of its process. The data folder is free for another version only when that has ended.
-    UINT32 ended = 0;      ///< The last one that has.
+    UINT32 ended = 0;      ///< The last one that has,
+    bool hasBroken = false; ///< and whether it did so by itself. Edge says that it did when the exit code is not 0.
+    UINT32 told = 0;       ///< The last one that the log has a line of, see Runtime::tellThatItBroke().
     bool outdated = false; ///< Edge has installed a newer version since.
     Subscriptions events;
 };
@@ -152,6 +154,7 @@ private:
     void onEnvironment(HRESULT result, ICoreWebView2Environment* environment);
     void onNewVersion(Browser& browser);
     void onProcessEnded(Browser& browser);
+    void tellThatItBroke(Browser& browser, UINT32 process) const;
     void finishLeaving();
     void forgetEnvironment();
     void refused(HRESULT result);

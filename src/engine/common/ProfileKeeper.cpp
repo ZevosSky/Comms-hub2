@@ -211,7 +211,7 @@ void ProfileKeeper::close(quint64 id, End end)
         });
         if (page->lost || page->purpose == Purpose::Erasing)
         {
-            closeFirst(profile, [id](const Page& one) { return one.id == id; });
+            closeFirst(name, [id](const Page& one) { return one.id == id; });
         }
         else
         {
@@ -262,7 +262,7 @@ void ProfileKeeper::lost(const void* browser)
         later(0, [this, name, browser]
         {
             Profile& known = m_profiles[name];
-            while (closeFirst(known, [](const Page& page) { return page.lost && page.state != State::InUse; })) {}
+            while (closeFirst(name, [](const Page& page) { return page.lost && page.state != State::InUse; })) {}
             // One that is still being made gets its answer from Edge.
             if (known.opening && known.opening->browser == browser && known.opening->page)
             {
@@ -301,15 +301,31 @@ const ProfileKeeper::Page* ProfileKeeper::oldPage(const Profile& profile, const 
     return found == profile.pages.end() ? nullptr : &*found;
 }
 
-bool ProfileKeeper::closeFirst(Profile& profile, const std::function<bool(const Page& page)>& which)
+bool ProfileKeeper::closeFirst(const QString& name, const std::function<bool(const Page& page)>& which)
 {
+    Profile& profile = m_profiles[name];
     const auto found = std::ranges::find_if(profile.pages, which);
     if (found == profile.pages.end()) { return false; }
     const auto page = std::move(found->page);
+    const bool wasLost = found->lost;
     profile.notBefore = std::max(profile.notBefore, found->madeAt + UnusedMs);
     profile.pages.erase(found);
-    page->close();
+    if (wasLost) { page->close(); }                         // Nothing is left that could hear of it.
+    else { closeNow(name, *page); }
     return true;
+}
+
+void ProfileKeeper::closeNow(const QString& name, KeptPage& page)
+{
+    m_lastClosed = name;
+    m_lastClosedAt = m_world.now();
+    page.close();
+}
+
+std::optional<ProfileKeeper::Closed> ProfileKeeper::lastClosed() const
+{
+    if (m_lastClosed.isEmpty()) { return std::nullopt; }
+    return Closed { m_lastClosed, m_world.now() - m_lastClosedAt };
 }
 
 ProfileKeeper::Opening* ProfileKeeper::current(const QString& name, quint64 step)
@@ -505,7 +521,7 @@ void ProfileKeeper::refuse(const QString& name, long result)
     HUB_NOTE(name) << (result == LastThere ? "refused, the last browser is still there" : "refused, somebody else has the file");
     profile.notBefore = m_world.now() + UnusedMs;
     const auto page = std::exchange(profile.opening, std::nullopt)->page;
-    if (page) { page->close(); }
+    if (page) { closeNow(name, *page); }
     refuseAll(name, result);
     settle(name);
 }
@@ -576,7 +592,7 @@ void ProfileKeeper::knocked(const QString& name, quint64 knock, std::optional<bo
             }
             profile.waited = opening->waited;
             const auto page = std::exchange(opening, std::nullopt)->page;
-            page->close();
+            closeNow(name, *page);
             goBack(name, m_world.now() + GoBackMs);
             return;
         }
@@ -597,7 +613,7 @@ void ProfileKeeper::beginAgain(const QString& name, int pauseMs)
     opening.knock = 0;
     opening.isBesideLate = false;
     nextStep(opening);
-    std::exchange(opening.page, nullptr)->close();
+    closeNow(name, *std::exchange(opening.page, nullptr));
     serve(name);
     rest(name);                                             // Nobody may be waiting any more.
 }
@@ -705,7 +721,7 @@ void ProfileKeeper::changed(const QString& name)
     Profile& profile = m_profiles[name];
     const quint64 step = nextStep(*profile.opening);
     const void* const browser = profile.opening->browser;
-    while (closeFirst(profile, [browser](const Page& old) { return old.state != State::InUse && old.browser == browser; })) {}
+    while (closeFirst(name, [browser](const Page& old) { return old.state != State::InUse && old.browser == browser; })) {}
     if (!current(name, step)) { return; }
     const std::deque<Named>& wishes = profile.wishes;
     if (profile.opening->isForgotten || wishes.empty() || wishes.front().wish.purpose == Purpose::Erasing)
@@ -754,7 +770,7 @@ void ProfileKeeper::ready(const QString& name)
     {
         profile.notBefore = m_world.now() + UnusedMs;
         if (opened.isShared) { closeUnused(name, opened.page, opened.browser, opened.isForgotten); }
-        else { opened.page->close(); }
+        else { closeNow(name, *opened.page); }
         settle(name);
         return;
     }
@@ -812,7 +828,7 @@ void ProfileKeeper::settle(const QString& name)
             && std::ranges::none_of(profile.pages, [&page](const Page& one) { return one.state == State::Reading && one.browser == page.browser; });
     };
     // Also when somebody waits: the next one is not to go on with it.
-    while (closeFirst(profile, [](const Page& page) { return page.state != State::InUse && page.isForgotten; })) { drop(name); }
+    while (closeFirst(name, [](const Page& page) { return page.state != State::InUse && page.isForgotten; })) { drop(name); }
     serve(name);
     const auto last = std::ranges::find_if(profile.pages, mayGo);
     if (last == profile.pages.end())
@@ -860,7 +876,7 @@ void ProfileKeeper::haveRead(const QString& name, quint64 reading, bool ok, bool
             {
                 return isRead(one) || (isForAll && one.browser == browser && (one.state == State::Leaving || one.state == State::Reading));
             };
-            while (closeFirst(known, isDone)) {}
+            while (closeFirst(name, isDone)) {}
             lookAfterOthers(name, browser);
             lookAgain(name, browser);
         }

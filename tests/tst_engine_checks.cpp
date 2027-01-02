@@ -23,6 +23,7 @@
 #include "core/UrlPolicy.h"
 #include "engine/Engine.h"
 #include "engine/WebView.h"
+#include "engine/common/BrowserLife.h"
 
 #include <QApplication>
 #include <QElapsedTimer>
@@ -32,6 +33,7 @@
 #include <QPointer>
 #include <QProcess>
 #include <QRandomGenerator>
+#include <QRegularExpression>
 #include <QScopeGuard>
 #include <QSslConfiguration>
 #include <QSslServer>
@@ -47,6 +49,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdio>
+#include <cstdlib>
 #include <map>
 #include <memory>
 #include <optional>
@@ -498,8 +501,22 @@ bool asksOnlyUs(Hub& hub)
     return QTest::qWaitFor([&] { return hub.of(Other).page && hub.of(Other).page->title() == u"stand-in"_s; }, 2 * LoadMs);
 }
 
+/** Without this it would go on with a new Edge, and nobody would know. */
+void endWhenEdgeBreaks()
+{
+    static QtMessageHandler handler = nullptr;
+    handler = qInstallMessageHandler([](QtMsgType type, const QMessageLogContext& context, const QString& message)
+    {
+        if (!message.startsWith(QLatin1StringView(BrowserBroke))) { handler(type, context, message); return; }
+        std::fprintf(stderr, "%s\n", qPrintable(message));
+        std::fflush(stderr);
+        std::_Exit(1);
+    });
+}
+
 int checkUntilKilled(const QString& folder)
 {
+    endWhenEdgeBreaks();
     Hub hub(engineIn(folder), Short);
     if (!asksOnlyUs(hub)) { return 1; }
     hub.add(mailOf(Mail, MailAccount));
@@ -654,6 +671,7 @@ private slots:
     }
     void init()
     {
+        QTest::failOnWarning(QRegularExpression(QLatin1StringView(BrowserBroke))); // Here nobody ends it but outlastsAnEndByForce(), in another program.
         m_service.clear();
         m_service.isForgiving = false;
         m_service.stranger = MailAccount;
@@ -841,6 +859,7 @@ private slots:
             }
             // A check lasts about a second.
             QTest::qWait(QRandomGenerator::global()->bounded(3000));
+            QVERIFY2(program.state() == QProcess::Running, qPrintable(u"In round %1 it ended before its time. It may have said why"_s.arg(round)));
 #ifdef Q_OS_WIN
             // Every other time its Edge as well. By itself that ends a moment after the program, and in good order.
             const QList<QByteArray> edges = program.readAllStandardOutput().simplified().split(' ');

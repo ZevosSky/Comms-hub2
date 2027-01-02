@@ -22,6 +22,7 @@
  * THE LINES. PASS, FAIL and SKIP count. NOTE is for whoever reads on. SLOW: it came, but late, which is no fault on a build
  * machine. SAYS: what settles a question about Windows that nobody can answer elsewhere, and what the answer means.
  * After a FAIL come the windows' measures, their moves in order, and what Qt and the program said themselves.
+ * "Edge's main process ended by itself" is a fault of Edge's. Nobody in here ends it, and its dump is in the profile folder, which is deleted.
  */
 #include "Report.h"
 #include "Witness.h"
@@ -1289,7 +1290,18 @@ private:
     void newStep()
     {
         m_diary.mark();
-        if (m_program) { m_program->words().mark(); }
+        if (!m_program) { return; }
+        checkBrowser();
+        m_program->words().mark();
+    }
+
+    /** Nobody in here ends the browser. The program opens its pages anew when that breaks, so no picture shows it, and only its log says so. */
+    void checkBrowser()
+    {
+        for (const std::string& one : m_program->words().sinceMark())
+        {
+            if (const size_t at = one.find("Edge's main process ended by itself"); at != std::string::npos) { m_report.fail(m_mode + ": " + one.substr(at)); }
+        }
     }
 
     void printed(const char* what, const std::vector<std::string>& lines, size_t first, size_t last)
@@ -1762,6 +1774,7 @@ private:
             for (const ULONG_PTR id : still.value_or(std::vector<ULONG_PTR> {})) { left += nameOfProcess(static_cast<DWORD>(id)) + " "; }
             m_report.check(empty, step + ": no process is left behind", left);
         }
+        checkBrowser();
         TerminateJobObject(program.job(), 9);
         until([&] { const auto all = program.everyProcess(); return all && all->empty(); }, 5000);
         const std::filesystem::path folder = L"\\\\?\\" + m_profile; // Written so, a path may be longer than 260 characters.

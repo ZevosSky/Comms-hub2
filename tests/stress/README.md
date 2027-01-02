@@ -89,6 +89,7 @@ screen at that moment, and not after the driver had put things right.
 | `in-the-way` | Another program held the keyboard and did not give it back, so nobody knows whether there is a way back. |
 | `more-widgets`, `more-windows`, `more-timers`, `more-animations`, `more-memory`, `page-left` | Counted each time it is back there. |
 | `quit-unasked`, `no-quit`, `left-behind`, `process-left`, `no-start` | It ends once, when it is told to, and nothing stays. |
+| `browser-broke` | Edge's main process ended, which no step does. The program only opens its pages anew. Said is what was closed last. |
 
 Some presses are left out by the program on purpose. The test knows each of these rules by its name, counts how often it was
 used (`leftOut` in the trace) and takes no other excuse. It works the other way round as well: a question that takes a press it

@@ -5,7 +5,8 @@ It is sorted by weight, so stop wherever you like: the first part alone decides 
 
 **Done on 1 January 2027** ([report](WINDOWS-REPORT-2027-01-01.md)): installing, the sign-ins of Gmail, Calendar, Tasks, Discord and Messenger, and "Cancel" with an
 unsent mail. Also the comparison with and without hardware acceleration: no switch for it, because without the card a film stuttered and no memory was saved for
-certain. The lines below kept their numbers, so some are missing.
+certain. **And on 2 January** ([report](WINDOWS-REPORT-2027-01-02.md)): the sign-ins after sleep, after a new start and after a night, lines 4 to 6, and a newer
+build over the one that was there. The lines below kept their numbers, so some are missing.
 
 What an agent can check by itself on your PC, and with you beside it, is in [WINDOWS-CHECK.md](WINDOWS-CHECK.md).
 

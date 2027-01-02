@@ -10,38 +10,35 @@ GitHub's machines run the unit tests, the self-test, the desktop test and a stre
 doing here as well. Your job is what those machines cannot show: a real graphics card, real monitors, a virus scanner, a PC on which much else
 runs, standby, real memory use, and, with the owner at the keyboard, real accounts.
 
-**Where this stands:** the second look was on 2027-01-01, with run 53087915622 (build 57), on a PC with one screen: [the report](WINDOWS-REPORT-2027-01-01.md). Of the five
-faults of the first one ([issue 1](https://github.com/ZevosSky/Comms-hub2/issues/1)) four are gone; the build with Visual Studio 2022 was not tried. Google, Discord and
-Messenger let the owner sign in. A third look, with run 53183515461 (build 65), has begun.
+**Where this stands:** the third check was on 2027-01-02, with builds 65 and 66: [the report](WINDOWS-REPORT-2027-01-02.md). The sign-ins of Google, Discord and Messenger
+last a night, new starts and a new build. The worst it found, Edge ending when a page is closed, is repaired since build 67. The second one:
+[build 57](WINDOWS-REPORT-2027-01-01.md).
 
 ## What is left before a release
 
-Take the newest build with a green tick, not older than run 53200098029 (build 66). New in it since build 65:
+Take the newest build with a green tick, not older than run 53227091960 (build 67). New in it since build 66:
 
-- Edge that is still busy ending ("0x800700aa") is waited for, with and without "Encrypt sign-ins".
-- Gmail has "When not in use": Sleep, Check every 5 min (on trial), Stay awake.
-- An app that is hidden and shown again keeps its choice. Before, hiding switched "Stay awake for alerts" off.
+- Edge gets a switch that keeps it from ending when a page is closed (number 1 of the report).
+- In the build after that: a page that is busy when it is shown gets a little longer for its picture; the theme's colour lies around the question for a password, and the question
+  comes back after a film has hidden the dock; what a page itself asks ("Leave this page?") no longer stays open unseen when its page moves between the dock and the full window.
 
 The most important first. The numbers lead to the parts below.
 
 | | Without an account | Right is |
 | --- | --- | --- |
-| 1 | The self-test, both ways, once each (1.2) | "Every check passed" |
-| 2 | The dock, one monitor is enough (2.4, number 2) | It reaches the corners, folds and opens, stays above other windows, makes way for a film that fills the screen, and comes back after it |
-| 3 | The question for a password (1.3, number 10), keys, and alerts with "Send test alert" | A click on an alert opens that app, from the full window, the dock and the tray |
-| 4 | The graphics process (1.4) | Any result is good. Do four hidden pages add to it? Does it give memory back after a large window? |
-| 5 | `--profile-dir` with a folder whose name holds `Zoë Łukasz 王`. Nobody has tried such a path on Windows | Apps open, and what a page has stored is there after a new start, also once with "Encrypt sign-ins" on and off again |
-| 6 | Gmail on "Check every 5 min", not signed in | The settings say "Signed out: no alerts until you sign in." The page opens once at most, for a short time, and not again |
+| 1 | Gmail on "Check every 5 min", not signed in, for four minutes, in a few copies at once | The log never says "with its browser" |
+| 2 | The self-test, once with `--encrypt` (1.2) | "Every check passed" |
+| 3 | The question for a password in the dock (1.3, number 10): a window that fills the screen comes and goes. Then once more, and open the full window from the tray meanwhile | The question is back with the dock. The other time it is gone, which counts as "Cancel", and the program goes on |
 
 | | With the owner, who decides whether and when | Right is |
 | --- | --- | --- |
-| 7 | The owner installs the newest build over the one they have | Signed in everywhere, at once, after a new start and on the next morning |
-| 8 | An unsent mail (2.3, number 1) | Gmail stays awake, "Quit" asks, and the text is still there |
-| 9 | Standby (2.3, number 5) | The pages come back by themselves, no black areas |
-| 10 | A real alert from a chat app, and whether any comes from Messenger (2.3, number 3) | An alert. For Messenger both answers are fine |
-| 11 | A call or a stream in Discord (2.2, number 5). Slack and Teams only if they use them | Heard and seen, without stutter |
-| 12 | "Start at login", then a restart of the PC | In the tray, once, signed in |
-| 13 | After 7: Gmail checked every five minutes, best with a second account (2.7). GitHub's Windows has run it with a model service, no real PC yet | As in 2.7 |
+| 4 | The owner installs the newest build over the one they have. Done with build 66 up to the new start | Signed in everywhere, at once, after a new start and on the next morning |
+| 5 | An unsent mail (2.3, number 1) | Gmail stays awake, "Quit" asks, and the text is still there |
+| 6 | Standby (2.3, number 5) | The pages come back by themselves, no black areas |
+| 7 | A real alert from a chat app, and whether any comes from Messenger (2.3, number 3) | An alert. For Messenger both answers are fine |
+| 8 | A call or a stream in Discord (2.2, number 5). Slack and Teams only if they use them | Heard and seen, without stutter |
+| 9 | "Start at login", then a restart of the PC | In the tray, once, signed in |
+| 10 | After 4: Gmail checked every five minutes, best with a second account (2.7). GitHub's Windows has run it with a model service, no real PC yet | As in 2.7 |
 
 **Good to have, but a release does not wait for it:** the old app beside the new one (2.5, number 2), because there is no fair figure with a real graphics card yet, and
 "Encrypt sign-ins" with real accounts, which stays off and is called a trial.
@@ -152,20 +149,8 @@ Start-Process "$folder\zip-<run id>\comms-hub.exe" "--profile-dir `"$folder\empt
 
 ### 1.4 The graphics process
 
-In the second look it had 254 to 362 MB of private working set, with five sign-in pages on a screen of 3840x2400: a third to a half of the whole. Nobody knows whether
-that is the pages or the size of the window. No build machine can say, for none has a graphics card. No account is needed. "Put idle apps to sleep" is off, and a page
-that stands still is in front, the same one each time. Three rounds of each, in turns. Quit and start it again before each round, so that only one app is awake. That
-takes about two hours, in which nobody uses the PC and no other window covers this one: a page that nobody sees may stop drawing.
-
-1. **One page or five, in a window of the same size.** Open one app, touch nothing for three minutes, measure. Then open four more, go back to the first and measure
-   after three minutes, and again when the four have been out of sight for twenty minutes.
-2. **A small or a large window,** with one page: as small as it gets, then as large as the screen, then small again, three minutes each. Note the size in pixels. Does it give back what the
-   large one took?
-
-To measure: ten looks, six seconds apart, and the middle one counts. `WorkingSetPrivate` and `PrivateBytes` from `Win32_PerfRawData_PerfProc_Process` for the one
-`msedgewebview2.exe` of this copy whose command line holds `--type=gpu-process`, the same for all its processes together, and of the graphics process
-`\GPU Process Memory(pid_<id>_*)\Dedicated Usage` and `Shared Usage`. Say which card it was (a laptop has two), the size of the window and the scale. Print
-no command lines: they hold paths and names.
+Measured with build 66: see the third report. An app that is awake and out of sight takes about 75 MB there with a large window, it does not grow with time, and sleep gives nearly
+all of it back. That need not be measured again.
 
 ## Part 2: with the owner, with real accounts
 

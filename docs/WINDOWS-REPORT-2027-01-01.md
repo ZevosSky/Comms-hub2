@@ -28,8 +28,8 @@ The worst that was found: by what the owner saw, Messenger seems to go by Facebo
 | Build | Run 53087915622 (build 57), commit d2fd3eb |
 | SHA-256 | .zip `F8919BD9B2DCC901270B3B6CED1603BC65043F750125A212BDEC39EACA81D6AE`, installer `306533A533CDFEFD85CCE0712CFD09A6B47560CFDDDF7AFB0CFA6947E28ED93A` |
 | Windows | 11 Home 26H2, 26300.10251 |
-| Processor, memory | AMD Ryzen AI 9 HX 370 with 24 threads, 29.6 GB |
-| Graphics | AMD Radeon 890M, which drives the screen, and NVIDIA GeForce RTX 4060 Laptop |
+| Processor, memory | 24 threads, 30 GB |
+| Graphics | Two cards: the one in the processor, which drives the screen, and one of its own |
 | Monitor | One, 3840x2400 at 250 %, 60 Hz. The taskbar hides itself |
 | Power | Laptop, on mains |
 | WebView2 | 159.0.4402.78 |
@@ -157,7 +157,7 @@ In this order: with, without, without, with, with, without, and later with, with
 | with the card | 180, 199 MB | 316, 319 MB | 439, 416 MB | 12.3, 14.0 s | 9 of 5393, 18 of 4788 |
 | without (`--no-gpu`) | 226, 221 MB | 269, 263 MB | (579), 405 MB | 108.8, 109.8 s | 2657 of 4737, 2648 of 4728 |
 
-The figure in brackets does not count: another program was searching the disk. Edge used the AMD card only, and its decoder for the film; the NVIDIA one did nothing for it.
+The figure in brackets does not count: another program was searching the disk. Edge used the card in the processor only, and its decoder for the film; the other one did nothing for it.
 
 **With real accounts, once:** two pages awake, one of them with an unsent mail. Private working set 922 MB, private bytes 1694 MB, nine processes, 1.2 s of processor time in a minute of rest. The graphics process had 366 and 626 MB of that.
 

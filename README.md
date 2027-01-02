@@ -4,8 +4,8 @@ Gmail, Discord, Messenger, Slack, Teams and any other web app in one window, wit
 memory back.
 
 **There is no release yet.** This page describes the first one. So far it has run with pages made for the tests, and on Linux its engine has also
-opened the public sign-in pages of some services. On one PC with Windows 11 Google, Discord and Messenger have let somebody sign in. Whether they stay
-signed in from day to day is not known yet.
+opened the public sign-in pages of some services. On one PC with Windows 11 Google, Discord and Messenger have let somebody sign in, and stayed signed in
+over a night, several new starts and a new build. Whether they do so for weeks is not known yet.
 
 ## Before you install it
 
@@ -705,8 +705,8 @@ What it can't do, compared with "Stay awake":
 - A mail that arrives just while Gmail falls asleep may be in the number on the icon only.
 - There are no checks without a network, on a metered one, with the battery saver of Windows on or with little memory left, and the panel says so. It does not say
   that there are none while no app at all is open and, on Windows, when nobody has used the PC for an hour.
-- Signed out, it is not checked. Comms Hub says that once, and goes on when you have opened Gmail and are signed in there, also if you have signed in again
-  through Calendar or Tasks.
+- Signed out, it is not checked. To be sure of that, Comms Hub keeps the page open for two minutes, once. It says so, and goes on when you have opened
+  Gmail and are signed in there, also if you have signed in again through Calendar or Tasks.
 - If three checks in a row read nothing, Comms Hub says so and tries once an hour. So it is with Gmail in a language whose word for "Inbox" it does not know.
 - If Comms Hub or its browser is ended by force during a check, Gmail's newest sign-in can be lost, as with any open page.
 - With the encryption on Windows, Gmail and the apps that share its sign-in are encrypted only when you quit. The settings name them.

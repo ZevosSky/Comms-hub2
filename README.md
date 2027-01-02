@@ -289,7 +289,8 @@ and later, prints the two AppArmor commands. Run it again after you move the fol
 ## Calls and streams
 
 Discord, Teams, Slack and Messenger run as their web versions, so what works is up to them and to the engine. Comms Hub gives them the
-camera, the microphone and, when you choose one, a screen or a window. So far this has been tried with pages made for the tests only.
+camera and the microphone once you have said yes, which it asks each app the first time, and a screen or a window when you choose one. So
+far this has been tried with pages made for the tests only.
 
 - **On Windows** the engine is Edge. Slack offers huddles in a browser only for Chrome and Firefox, by what its help says: do not count on them.
 - **On Linux** the packages of the releases have no H.264 and no AAC. So some videos and streams do not play, and Teams may show no camera. A shared
@@ -478,11 +479,12 @@ The pages are treated as untrusted, even the ones you signed in to.
 - **An app's own site** is the one of its address and the one that this address leads to. An address with `http://` is not
   encrypted, so anyone on the network can lead it somewhere else: from there only the same site counts as the app's own, for
   example the same address with `https://`.
-- **Permissions.** An app's own site may use the camera and microphone. Any other site inside it has to ask. "Always
-  allow" makes a yes last; a Block always lasts. Only an app's own site can show notifications. Location, reading the
-  clipboard, USB and everything else that is not named here is refused without a question. A page can put something on the
-  clipboard only in the five seconds after you clicked or typed in it, and so can, on Linux, the sites inside that page. The
-  next page gets none of that time.
+- **Permissions.** Every app asks before it uses the camera or the microphone for the first time. For an app's own
+  site the answer is kept, unless it is "Not now": "Reset" beside "Site permissions" in the app's settings takes it
+  back. For any other site inside an app a yes lasts only with "Always allow"; a Block always lasts. Only an app's own
+  site can show notifications. Location, reading the clipboard, USB and everything else that is not named here is
+  refused without a question. A page can put something on the clipboard only in the five seconds after you clicked or
+  typed in it, and so can, on Linux, the sites inside that page. The next page gets none of that time.
   - Sharing the screen asks every time, and nothing is shared before you have chosen what. On Linux that is one box: it says
     which app and site ask, and your choice of a screen or window is the yes. On Windows the choice is Edge's own box, which
     does not know the app or these rules, so a short question comes before it.

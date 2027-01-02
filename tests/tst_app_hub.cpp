@@ -31,6 +31,7 @@
 #include "boxes/Box.h"
 #include "core/ConfigStore.h"
 #include "core/Programs.h"
+#include "core/UrlPolicy.h"
 #include "core/Version.h"
 #include "platform/OwnMemory.h"
 #include "platform/SureEnd.h"
@@ -1108,7 +1109,7 @@ private slots:
     void uninvitedPopupsStayAtHome();
     void closesPopupsWithTheirApp();
     void limitsPopupsOfAnApp();
-    void letsOwnSiteUseTheCamera();
+    void asksOnceForTheOwnSite();
     void asksForOtherSites();
     void asksBeforeAPageTalksToThisComputer();
     void remembersABlock();
@@ -1750,7 +1751,8 @@ void TestAppHub::decidesPermissions()
 {
     const QString own = u"https://one.example.com"_s;
     using enum PermissionVerdict;
-    QCOMPARE(decidePermission(Permission::Camera, own, true, {}), Allow);
+    QCOMPARE(decidePermission(Permission::Camera, own, true, {}), Ask);
+    QCOMPARE(decidePermission(Permission::Camera, own, true, { { u"camera"_s, true } }), Allow);
     QCOMPARE(decidePermission(Permission::Camera, own, true, { { u"camera"_s, false } }), Deny);
     QCOMPARE(decidePermission(Permission::Camera, own, false, {}), Ask);
     QCOMPARE(decidePermission(Permission::Camera, own, false, { { u"camera"_s, true } }), Allow);
@@ -4005,16 +4007,39 @@ void TestAppHub::limitsPopupsOfAnApp()
     QCOMPARE(hub.message(), u"one has too many windows open. Close a window first."_s);
 }
 
-void TestAppHub::letsOwnSiteUseTheCamera()
+void TestAppHub::asksOnceForTheOwnSite()
 {
     Fixture hub;
     hub.page(u"one"_s)->reportCommit(OneHome);
-    QCOMPARE(hub.ask(u"one"_s, OneHome, Permission::CameraAndMicrophone), std::optional(true));
+    QVERIFY(!hub.ask(u"one"_s, OneHome, Permission::CameraAndMicrophone).has_value());
+    QTRY_COMPARE(openQuestions().size(), 1);
+    QCOMPARE(openQuestions().first()->text(), u"one wants to use your camera and microphone"_s);
+    QVERIFY(!openQuestions().first()->checkBox());
+    QVERIFY(press(u"Not now"_s));
+    QCOMPARE(hub.lastAnswer(), std::optional(false));
+    QVERIFY(hub.app->config().config().permissions.isEmpty());
+
+    // A yes is kept without more, for both and for each of them, but not for another app.
+    QVERIFY(!hub.ask(u"one"_s, OneHome, Permission::CameraAndMicrophone).has_value());
+    QVERIFY(press(u"Allow"_s));
+    QCOMPARE(hub.lastAnswer(), std::optional(true));
+    for (const Permission one : { Permission::CameraAndMicrophone, Permission::Camera, Permission::Microphone })
+    {
+        QCOMPARE(hub.ask(u"one"_s, OneHome, one), std::optional(true));
+    }
+    QCOMPARE(hub.app->config().config().permissions.size(), 1);
     QCOMPARE(hub.app->services().state(u"one"_s).status, ServiceStatus::Active);
     QCOMPARE(hub.ask(u"one"_s, OneHome, Permission::ClipboardRead), std::optional(false));
     hub.app->selectService(u"two"_s);
     // It is in a call as far as anyone knows, so it may not be put to sleep.
     QTRY_COMPARE(hub.app->services().state(u"one"_s).protection, Protection::Capture);
+
+    hub.app->selectService(u"one"_s);
+    hub.app->resetPermissions(u"one"_s);
+    QVERIFY(!hub.ask(u"one"_s, OneHome, Permission::Microphone).has_value());
+    QVERIFY(press(u"Block"_s));
+    QCOMPARE(hub.ask(u"one"_s, OneHome, Permission::Microphone), std::optional(false));
+    QTRY_COMPARE(openQuestions().size(), 0);
 }
 
 void TestAppHub::asksForOtherSites()
@@ -4229,6 +4254,10 @@ void TestAppHub::popupsAskOnlyWithTheirApp()
     QCOMPARE(answer, std::optional(false));
     QCOMPARE(openQuestions().size(), 0);
     QCOMPARE(hub.message(), QString());
+    hub.app->config().update([](HubConfig& config)
+    {
+        config.permissions[u"one"_s][u"https://one.example.com"_s] = { { u"camera"_s, true }, { u"microphone"_s, true } };
+    });
     ask(OneHome, Permission::CameraAndMicrophone); // A call in the app's own window goes on.
     QCOMPARE(answer, std::optional(true));
 
@@ -6529,6 +6558,10 @@ void TestAppHub::aCheckGetsNothingThatIsForTheUser()
         hub.app->moreDownloads(*page, own, [&given](bool yes) { given = yes; });
         return given.value_or(false);
     };
+    hub.app->config().update([&own](HubConfig& config)
+    {
+        config.permissions[u"mail"_s][url::originOf(own)] = { { u"camera"_s, true }, { u"microphone"_s, true } };
+    });
     for (const Permission one : { Permission::Camera, Permission::Microphone, Permission::CameraAndMicrophone, Permission::ScreenCapture,
                                   Permission::ClipboardRead, Permission::ThisComputer, Permission::LocalNetwork })
     {

@@ -30,8 +30,8 @@ QStringList permissionKeys(Permission permission);
 
 /**
  * The rule. `owned`: the asking origin is the app's own site. `remembered`: earlier answers for this app and origin.
- * A remembered Block beats everything. Screen capture always asks, and so does what is near the user, also for the app's own
- * site, until a yes is remembered. Anything not named here is denied.
+ * A remembered Block beats everything. Screen capture always asks. Camera, microphone and what is near the user ask until a yes
+ * is remembered, also for the app's own site. Anything not named here is denied.
  */
 PermissionVerdict decidePermission(Permission permission, const QString& origin, bool owned, const QHash<QString, bool>& remembered);
 

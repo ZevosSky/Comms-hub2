@@ -1343,7 +1343,7 @@ void HubApp::resetPermissions(const QString& id)
     if (WebView* view = m_manager->view(id)) { view->forgetPermissions(); }
     for (const Popup& popup : m_popups) { if (popup.serviceId == id && popup.view) { popup.view->forgetPermissions(); } }
     if (m_config->config().permissions.contains(id)) { m_config->update([&](HubConfig& config) { config.permissions.remove(id); }); }
-    showStatus(u"Reset site permissions for %1. Other sites will ask again before using the camera or microphone. "
+    showStatus(u"Reset site permissions for %1. It will ask again before using the camera or microphone. "
                 "If one is using them now, reload the app to end that."_s.arg(name));
 }
 

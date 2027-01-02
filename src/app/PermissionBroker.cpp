@@ -90,7 +90,7 @@ PermissionVerdict decidePermission(Permission permission, const QString& origin,
         if (!known.value()) { return PermissionVerdict::Deny; }
         ++allowed;
     }
-    return (owned && !isNearby(permission)) || allowed == keys.size() ? PermissionVerdict::Allow : PermissionVerdict::Ask;
+    return allowed == keys.size() ? PermissionVerdict::Allow : PermissionVerdict::Ask;
 }
 
 PermissionBroker::PermissionBroker(ConfigStore& config, Prompts& prompts, QObject* parent)
@@ -146,6 +146,7 @@ void PermissionBroker::request(const Request& request, std::function<void(bool)>
     if (!m_questions.take(request.serviceId, monotonicMs())) { answer(false); return; }
 
     const bool screen = request.permission == Permission::ScreenCapture;
+    const bool isKept = request.owned && !screen && !isNearby(request.permission); // Nobody wants to be asked before every call.
     Question question;
     question.fromPage = true;
     question.title = u"Permission request"_s;
@@ -160,20 +161,20 @@ void PermissionBroker::request(const Request& request, std::function<void(bool)>
     else
     {
         question.buttons = { u"Not now"_s, u"Block"_s, u"Allow"_s };
-        // Nearly always this is a stranger, since an app's own site gets the camera without a question: a lasting yes takes a
-        // decision of its own. A Block always lasts.
-        question.checkbox = u"Always allow"_s;
+        // For a stranger, and for what is nearby, a lasting yes takes a decision of its own. A Block always lasts.
+        if (isKept) { question.detail += u" \"Allow\" and \"Block\" are kept until you press \"Reset\" in the app's settings."_s; }
+        else { question.checkbox = u"Always allow"_s; }
         if (isNearby(request.permission)) { question.detail += u" A company's sign-in can need this. If in doubt, choose \"Not now\"."_s; }
     }
 
     // Registered first: a question that is refused because too many are open is answered inside ask().
     m_pending.insert(id, { { {}, request.page, std::move(answer) } });
     const QPointer<Box> box = m_prompts.ask(request.parent, question, this,
-        [this, id, request, screen](const Answer& given)
+        [this, id, request, screen, isKept](const Answer& given)
         {
             const bool allow = given.button == (screen ? 1 : 2);
             const bool block = !screen && given.button == 1;
-            finish(id, request, allow, block || (allow && given.checked));
+            finish(id, request, allow, block || (allow && (isKept || given.checked)));
         });
     if (!box) { return; }
     if (const auto open = m_pending.find(id); open != m_pending.end()) { open->first().box = box; }

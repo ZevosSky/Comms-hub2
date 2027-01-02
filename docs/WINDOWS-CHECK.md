@@ -36,7 +36,7 @@ The most important first. The numbers lead to the parts below.
 | 5 | An unsent mail (2.3, number 1) | Gmail stays awake, "Quit" asks, and the text is still there |
 | 6 | Standby (2.3, number 5) | The pages come back by themselves, no black areas |
 | 7 | A real alert from a chat app, and whether any comes from Messenger (2.3, number 3) | An alert. For Messenger both answers are fine |
-| 8 | A call or a stream in Discord (2.2, number 5). Slack and Teams only if they use them | Heard and seen, without stutter |
+| 8 | A call or a stream in Discord (2.2, number 5). Slack and Teams only if they use them | The app asks for the microphone once, and not again the next time. Heard and seen, without stutter |
 | 9 | "Start at login", then a restart of the PC | In the tray, once, signed in |
 | 10 | After 4: Gmail checked every five minutes, best with a second account (2.7). GitHub's Windows has run it with a model service, no real PC yet | As in 2.7 |
 

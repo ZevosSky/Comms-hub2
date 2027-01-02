@@ -297,8 +297,8 @@ bool isLanding(const QUrl& address, const Service& service, const QUrl& openStep
 bool isOwned(const QUrl& url, const Service& service, const QUrl& landing)
 {
     const catalog::App* const app = service.builtIn ? nullptr : catalog::forAddress(service.url);
-    // What is owned gets the camera without a question, and beside the mail there are other things on these sites: strangers'
-    // files and forms.
+    // What is owned may show alerts, and keeps the camera after one yes. Beside the mail there are other things on these sites:
+    // strangers' files and forms.
     if (app && app->onlyNamed) { return catalog::isHome(url, *app); }
     if (sameSite(url, service.url)) { return true; }
     // On "cloud.microsoft" there is more than one product, so beside its own site it has only the very places its row names.

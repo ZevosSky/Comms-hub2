@@ -81,7 +81,10 @@ std::optional<Step> nextStepHome(const HubApp& hub, const State& state, const In
 {
     if (QApplication::activePopupWidget()) { return keys(u"Esc"_s); }
     if (state.windows.contains("file dialog"_L1)) { return keys(u"Esc"_s, 200); }
-    if (const auto* box = qobject_cast<const Box*>(windowOf(u"box"_s)); box && !box->buttons().isEmpty())
+    // Of two boxes the newer one blocks the other: "Quit?" over what a page asks.
+    const auto* box = qobject_cast<const Box*>(QApplication::activeModalWidget());
+    if (!box) { box = qobject_cast<const Box*>(windowOf(u"box"_s)); }
+    if (box && !box->buttons().isEmpty())
     {
         // The first button is the safe one. When it cannot be pressed, Escape means the same. A pop-out that asks whether it may
         // close shall do so.

@@ -1,6 +1,6 @@
 # Comms Hub on a real Windows PC: the third check
 
-Done on 2027-01-01 and 2027-01-02 (all times are UTC), by [WINDOWS-CHECK.md](WINDOWS-CHECK.md), on the PC of [the second check](WINDOWS-REPORT-2027-01-01.md). Builds 65 and 66, and short looks at [build 68](#build-68-a-short-look), which has the repairs, and at [build 69](#build-69-folders), which has folders.
+Done on 2027-01-01 and 2027-01-02 (all times are UTC), by [WINDOWS-CHECK.md](WINDOWS-CHECK.md), on the PC of [the second check](WINDOWS-REPORT-2027-01-01.md). Builds 65 and 66, and short looks at [build 68](#build-68-a-short-look), which has the repairs, at [build 69](#build-69-folders), which has folders, and at [build 71](#build-71-the-microphone), which asks before an app uses the microphone.
 
 ## In three sentences
 
@@ -43,9 +43,22 @@ real mouse. After each step the settings file was compared with what it should h
 | Opened with build 68 in between, which knows no folders, and then with 69 again | Each app there once, in its order; the folders are gone, as the commit says | not tried |
 
 - **Self-test,** four at a time, two of them with `--no-gpu`, one plain, one with `--encrypt`: **right,** 154 to 189 s. The same checks failed once on GitHub with [build 70](https://github.com/ZevosSky/Comms-hub2/actions/runs/53256018098), with `--no-gpu`: an app was opened while another
-  program held the file of its sign-in, and nobody was told. By the source that can happen when Edge does not answer within ten seconds while the file is held (`ProfileKeeper::knocked()`). Here it was right four times of four. The gap is older than the folders.
+  program held the file of its sign-in, and nobody was told. By the source that can happen when Edge does not answer within ten seconds while the file is held (`ProfileKeeper::knocked()`). Here it was right four times of four. The gap is older than the folders, and [`80e0655`](https://github.com/ZevosSky/Comms-hub2/commit/80e0655) closes it.
 - **Installed over build 68** by the agent, with the owner's permission, at 06:33, in 5 s: all 31 files right, its trial passed within a minute. Gmail, Calendar, Tasks, Discord and Messenger are **signed in,** at once and again after closing and a new start. The next morning is not done yet.
 - Edge ended by itself in none of these runs. Not tried: the real mouse, another look than the dark one, and a folder with real apps.
+
+## Build 71, the microphone
+
+Done on 2027-01-02, 07:25 to 07:31.
+
+| | Result |
+| --- | --- |
+| Self-test, three side by side: plain, `--encrypt`, `--no-gpu` | **right,** 141, 187 and 141 s. The check that failed with build 70 on GitHub was right each time |
+| A page of this PC asks for the microphone, in a copy with an empty folder | **right,** six of six. The first time the question comes: "Mic wants to use your microphone", with "Not now", "Block" and "Allow". After "Not now" it comes again the next time. After "Block" it does not, also after a new start, and the page is refused within 0.6 s. After "Reset site permissions" it comes again. While another app is in front none comes, and the page is refused |
+| "Allow" | not tried, so that the PC's microphone stays off. The owner's next call will show it |
+| Installed over build 69 by the agent, with the owner's permission | **right,** at 07:29, in 5 s. All 31 files as `files.txt` has them, and the new version had passed its trial within a minute |
+| Gmail, Calendar, Tasks, Discord and Messenger | **signed in,** at once and again after closing and a new start |
+| The same on the next morning | not done yet |
 
 ## What was wrong the second time
 
@@ -136,6 +149,7 @@ No sign-in was lost in any check, and no mark that a page had stored half a minu
 | Build 66 | Run 53200098029, commit 2b7bf5f. .zip `BA36A4CD709FBD6E9725D5EF4283C4FC15CA05CD3D2EDEBA31E77C8D81979FDF`, installer `E5A11989A40205FBBDF012752D2450DBB61CC14A2DEE8961CC3E4DD006CC2E85` |
 | Build 68 | Run 53233563622, commit a23acdd. .zip `182D4AD30F5AA4CF8B9AEDFD407026264ECCC0CA632C6065F8C387A4DAD65474`, installer `5A777694C60D7100F899B354764F9CAF9D923388AB7A166ABA713E4964159C06` |
 | Build 69 | Run 53250629471, commit 8be0d39. .zip `A8820C8B2F17B818017627BF192159234984597837EED9AC784CBD58E62A82A0`, installer `A63C68115345BC1D00E7AC66171B74C704185FE4A761A38A578D22A102A71FBB` |
+| Build 71 | Run 53261354074, commit e387ef0. .zip `2B8F373FF3F5EB747DE68F72A333BE8C180211EF52613535BBE26946FA06AC97`, installer `58E6132288CDE55D51726FC67BA74D2338CCFD0E6052019D568DD8CC3AD1B9F9` |
 | Windows, WebView2 | 11 Home 26H2, 26300.10251; 159.0.4402.78 |
 | The PC | The one of the second check, one screen, on mains |
 | Load | 361 to 410 processes with 206,000 to 232,000 handles |
@@ -219,9 +233,9 @@ Build 66, each in a copy of its own with an empty folder, 2027-01-02 from 00:09 
 
 ## What is left
 
-1. **With the owner.** Numbers of the list in [WINDOWS-CHECK.md](WINDOWS-CHECK.md): the look on the next morning with build 69 (4), an unsent mail for twelve minutes (5), standby (6), a real alert, and whether any comes from Messenger (7), a call or a stream in
+1. **With the owner.** Numbers of the list in [WINDOWS-CHECK.md](WINDOWS-CHECK.md): the look on the next morning with build 71 (4), an unsent mail for twelve minutes (5), standby (6), a real alert, and whether any comes from Messenger (7), a call or a stream in
    Discord (8), "Start at login" with a restart (9), and after that morning Gmail checked every five minutes (10).
-2. **With the next build:** the question before an app uses the camera or the microphone for the first time.
+2. "Allow" in the question for the microphone, and the one for the camera: with the next real call (8).
 3. Not done: Slack, Teams and calls, a passkey, Google Messages, WeChat, a second monitor, the scale changed while the program runs, "Send test alert", lines 13 and 15 to 17 of the owner's list, the memory with real accounts, and the old program beside the new one. Not repeated, because right the second time: 1.3/1, 3 to 6 and 8.
 
 ## For whoever checks next

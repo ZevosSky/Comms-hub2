@@ -2544,6 +2544,13 @@ private:
         return true;
     }
 
+    /** Without a look at what comes: a question that has been open for some seconds may leave the place empty, for Edge does not ask the server again. */
+    void dismissPassword(const std::string& where)
+    {
+        if (const auto box = questionBox()) { PostMessageW(box->handle, WM_CLOSE, 0, 0); }
+        comes(where + ": and goes with a no", [&] { return !questionBox(); });
+    }
+
     /** While the question is open Edge has an empty page below it. */
     void locked(const std::string& where, const RECT& area)
     {
@@ -2575,9 +2582,7 @@ private:
         m_report.decides(where + print(": minimised and brought back. Below the question it was white for %.0f ms", back.white) + back.colours);
         m_report.check(back.white <= 0, where + ": nothing is white below the question", print("for %.0f ms", back.white) + back.colours);
         comes(where + ": the question comes back with the window", [&] { return questionBox().has_value(); });
-        // Not refusePassword(): after a second no Edge 158 did not ask the server again, and the place stayed empty.
-        if (const auto box = questionBox()) { PostMessageW(box->handle, WM_CLOSE, 0, 0); }
-        comes(where + ": and goes with a no", [&] { return !questionBox(); });
+        dismissPassword(where);
     }
 
     /** The dock makes way for a window that fills the screen, with everything that belongs to it. */
@@ -2597,7 +2602,7 @@ private:
         if (!comes(where + ": and is back after it", [&] { return m_program->window(Kind::Bubble).has_value(); })) { return; }
         pause(1000);
         m_report.decides(where + ": a film came while the question for a password was open. After it that is " + (questionBox() ? "back" : "gone"));
-        if (check(questionBox().has_value(), where + ": the question comes back with the dock")) { refusePassword(where); }
+        if (check(questionBox().has_value(), where + ": the question comes back with the dock")) { dismissPassword(where); }
     }
 
     /** Page two is open. Whoever clicks and types at the moment when page one comes means page one. */

@@ -1,6 +1,6 @@
 name: Windows lab
 
-# By hand only, for what nobody can find out without a real Windows. One of ten things:
+# By hand only, for what nobody can find out without a real Windows. One of eleven things:
 # The real Edge is asked what its documentation leaves open. That checks nothing, and its log is the result. The questions, and
 # how to read the lines, are at the top of tests/lab/webview2_lab.cpp.
 # With "self-test" the program is built instead, and only its self-test runs: ten minutes in place of half an hour. An app with something in
@@ -13,6 +13,10 @@ name: Windows lab
 # With "checks" the short checks of a sleeping mail run against a model service that refuses an old sign-in: 300 of them in the program's own
 # times, and beside that the clicks, the open Calendar, the taken cookie file and 40 ends by force. In about half an hour. It fails when one
 # sign-in is lost. See the top of tests/tst_engine_checks.cpp, and letter M of the questions for what the same costs Edge.
+# With "closes" many browsers run side by side, and pages that were out of sight for two minutes are closed in them as the program does it: one
+# browser with the new window of Edge 159 forced on, one with the program's own switches, and so on. Edge's main process can end after that. In
+# about half an hour, alone. It fails when Edge ended with the program's switches, and only then. If it did not end with the new window either, the
+# last line says that the run proves nothing. How to read the others is at the top of tests/lab/closing_lab.cpp.
 # With "full" the PC is filled first, as some users' are: 480 programs that have 250,000 things open. The log says what that costs whoever
 # puts a profile away, and what of it is slow: questions H and M at the top of tests/lab/disk_lab.cpp. Then the encrypted self-test runs in
 # that company. In about a quarter of an hour with the build, and it fails when the self-test does, or something that H and M decide says NO.
@@ -39,7 +43,7 @@ on:
   workflow_dispatch:
     inputs:
       questions:
-        description: Letters of the questions, A to M, or "all" (19 minutes). F to J take 7, K takes 4, L takes 5 and is best asked alone, M takes 7. Or "self-test", "full", "checks", "storage" or "storage-before"
+        description: Letters of the questions, A to M, or "all" (19 minutes). F to J take 7, K takes 4, L takes 5 and is best asked alone, M takes 7. Or "self-test", "full", "checks", "closes", "storage" or "storage-before"
         type: string
         default: FGHIJ
       desktop:
@@ -118,7 +122,7 @@ jobs:
     timeout-minutes: ${{ inputs.update && 75 || inputs.stress && 60 || 40 }}
     env:
       WHAT: ${{ inputs.memory && 'memory' || inputs.update && 'update' || inputs.stress && 'stress' || inputs.security != 'no' && 'security' || inputs.desktop && 'desktop'
-        || (inputs.questions == 'self-test' || inputs.questions == 'full' || inputs.questions == 'checks') && inputs.questions || startsWith(inputs.questions, 'storage') && 'storage' || 'lab' }}
+        || (inputs.questions == 'self-test' || inputs.questions == 'full' || inputs.questions == 'checks' || inputs.questions == 'closes') && inputs.questions || startsWith(inputs.questions, 'storage') && 'storage' || 'lab' }}
       NEEDS_STAGE: ${{ inputs.memory || inputs.update || inputs.security == 'no' && inputs.desktop != '' || inputs.security == 'hardening' || inputs.security == 'all' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -167,8 +171,8 @@ jobs:
             exit 0
           fi
           if [ -z "$DESKTOP" ]; then
-            if ! [[ "$QUESTIONS" =~ ^([A-Ma-m]+|all|self-test|full|checks|storage|storage-before)$ ]]; then
-              echo "::error::Letters from A to M, \"all\", \"self-test\", \"full\", \"checks\", \"storage\" or \"storage-before\""; exit 1
+            if ! [[ "$QUESTIONS" =~ ^([A-Ma-m]+|all|self-test|full|checks|closes|storage|storage-before)$ ]]; then
+              echo "::error::Letters from A to M, \"all\", \"self-test\", \"full\", \"checks\", \"closes\", \"storage\" or \"storage-before\""; exit 1
             fi
             exit 0
           fi
@@ -199,7 +203,7 @@ jobs:
           TARGETS: ${{ inputs.memory && 'comms-hub' || inputs.update && 'comms-hub broken_update' || inputs.stress && 'comms-hub stress' || inputs.security == 'all' && 'disk_lab access_lab hardening_lab comms-hub' || inputs.security == 'hardening' && 'hardening_lab comms-hub'
             || inputs.security != 'no' && format('{0}_lab', inputs.security) || inputs.desktop && 'comms-hub desktop-test tst_ui_window_home'
             || (inputs.questions == 'self-test' || startsWith(inputs.questions, 'storage')) && 'comms-hub' || inputs.questions == 'full' && 'comms-hub disk_lab'
-            || inputs.questions == 'checks' && 'tst_engine_checks'
+            || inputs.questions == 'checks' && 'tst_engine_checks' || inputs.questions == 'closes' && 'closing_lab'
             || 'webview2_lab' }}
         run: |
           $qt = $env:QT_FOLDER
@@ -325,6 +329,28 @@ jobs:
           }
           Get-Content all.txt, many.txt
           exit $failed
+      # It ends by itself half a minute after its time at the latest. Should it break itself, nothing is known, and that is no fault of the program's.
+      - name: Closed pages, and whether Edge lives on
+        if: env.WHAT == 'closes'
+        timeout-minutes: 24
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          packaging/windows/webview2-runtime.ps1 -Newest
+          New-Item "$env:RUNNER_TEMP/crashes" -ItemType Directory -Force | Out-Null
+          build/closing_lab.exe 17
+          $code = $LASTEXITCODE
+          "code $code"
+          if ($code -eq 1) { "::error::Edge's main process ended with the program's own switches: look for END"; exit 1 }
+          if ($code) { "::warning::THIS RUN PROVES NOTHING: it broke itself, with the code $code" }
+          exit 0
+      # Another step, for the names in Edge come with a very large file.
+      - name: Where Edge ended
+        if: ${{ !cancelled() && env.WHAT == 'closes' }}
+        continue-on-error: true
+        timeout-minutes: 5
+        shell: pwsh
+        run: tests/windows/crashes.ps1 edge
       # In the same folder: only what is another file there is compiled again.
       - name: The stress test as it was
         if: env.WHAT == 'stress' && inputs.stress_before != ''

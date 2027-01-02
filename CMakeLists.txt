@@ -297,6 +297,20 @@ if(WIN32 AND COMMSHUB_ENGINE STREQUAL "webview2")
     endforeach()
     target_link_libraries(disk_lab PRIVATE hub_vault)
     target_sources(disk_lab PRIVATE src/engine/common/LastOpened.cpp)
+
+    # A test may give Edge other switches than the program does. Edge ignores those from the environment in an elevated program, as on GitHub's PCs.
+    add_library(runtime_with_switches OBJECT EXCLUDE_FROM_ALL src/engine/webview2/WebView2Runtime.cpp)
+    set_target_properties(runtime_with_switches PROPERTIES AUTOMOC OFF) # Qt's part of it comes with hub_engine.
+    target_compile_definitions(runtime_with_switches PRIVATE COMMSHUB_TEST_SWITCHES)
+    target_include_directories(runtime_with_switches SYSTEM PRIVATE $<TARGET_PROPERTY:hub_engine,INCLUDE_DIRECTORIES>)
+    target_link_libraries(runtime_with_switches PRIVATE hub_platform)
+
+    # This one asks with the program's own engine.
+    add_executable(closing_lab EXCLUDE_FROM_ALL tests/lab/closing_lab.cpp resources/resources.qrc $<TARGET_OBJECTS:runtime_with_switches>)
+    target_link_libraries(closing_lab PRIVATE hub_engine hub_vault Qt6::Network user32)
+    target_include_directories(closing_lab SYSTEM PRIVATE "${COMMSHUB_WEBVIEW2_SDK}/build/native/include" $<$<BOOL:${MINGW}>:${CMAKE_CURRENT_SOURCE_DIR}/cmake/mingw>)
+    add_custom_command(TARGET closing_lab POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${COMMSHUB_WEBVIEW2_SDK}/build/native/x64/WebView2Loader.dll" "$<TARGET_FILE_DIR:closing_lab>")
 endif()
 
 include(CTest)
@@ -335,13 +349,7 @@ if(BUILD_TESTING AND TARGET Qt6::Test)
             endif()
             if(COMMSHUB_ENGINE STREQUAL "webview2") # One test plays the part of Edge.
                 target_include_directories(${name} SYSTEM PRIVATE "${COMMSHUB_WEBVIEW2_SDK}/build/native/include" $<$<BOOL:${MINGW}>:${CMAKE_CURRENT_SOURCE_DIR}/cmake/mingw>)
-                # It sends Edge to a service of its own. Edge ignores switches from the environment in an elevated program, as on GitHub's PCs.
-                if(name STREQUAL "tst_engine_checks")
-                    add_library(runtime_with_switches OBJECT src/engine/webview2/WebView2Runtime.cpp)
-                    set_target_properties(runtime_with_switches PROPERTIES AUTOMOC OFF) # Qt's part of it comes with hub_engine.
-                    target_compile_definitions(runtime_with_switches PRIVATE COMMSHUB_TEST_SWITCHES)
-                    target_include_directories(runtime_with_switches SYSTEM PRIVATE $<TARGET_PROPERTY:hub_engine,INCLUDE_DIRECTORIES>)
-                    target_link_libraries(runtime_with_switches PRIVATE hub_platform)
+                if(name STREQUAL "tst_engine_checks") # It sends Edge to a service of its own.
                     target_sources(${name} PRIVATE $<TARGET_OBJECTS:runtime_with_switches>)
                 endif()
             endif()

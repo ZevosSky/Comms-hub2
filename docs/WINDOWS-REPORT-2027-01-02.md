@@ -1,12 +1,28 @@
 # Comms Hub on a real Windows PC: the third check
 
-Done on 2027-01-01 and 2027-01-02 (all times are UTC), by [WINDOWS-CHECK.md](WINDOWS-CHECK.md), on the PC of [the second check](WINDOWS-REPORT-2027-01-01.md). Builds 65 and 66. What the repairs in the next build change will be added here.
+Done on 2027-01-01 and 2027-01-02 (all times are UTC), by [WINDOWS-CHECK.md](WINDOWS-CHECK.md), on the PC of [the second check](WINDOWS-REPORT-2027-01-01.md). Builds 65 and 66, and [a short look at build 68](#build-68-a-short-look), which has the repairs.
 
 ## In three sentences
 
-As far as it was tried, this PC can use Comms Hub every day: the sign-ins of Google, Discord and Messenger have lasted a night (build 57), several new starts and the change to build 66, those of Google and Discord sleep as well.
-The worst that was found is a fault of Edge: its main process can crash when a page is closed that has been out of sight for two minutes, here at the end of 8 of 17 five-minute checks of a Gmail that was not signed in; the program opens the page in front again by itself, but what is typed there would be gone, and a switch that was tried here ends it (see 1).
+As far as it was tried, this PC can use Comms Hub every day: the sign-ins of Google, Discord and Messenger have lasted a night (build 57), several new starts and the changes to builds 66 and 68, those of Google and Discord sleep as well.
+The worst that was found is a fault of Edge: its main process can crash when a page is closed that has been out of sight for two minutes, here at the end of 8 of 17 five-minute checks of a Gmail that was not signed in; the program opens the page in front again by itself, but what is typed there would be gone; build 68 has a switch against it, and there Edge crashed in none of six such checks (see 1).
 What was wrong the second time is repaired, as far as it can be seen without a second person, and the rest that is new is small; standby, a real alert, an unsent mail over twelve minutes and calls are still open.
+
+## Build 68, a short look
+
+Done on 2027-01-02, 04:21 to 04:31. It has the repairs of 1 to 5 below. Only what decides was looked at.
+
+| | Result |
+| --- | --- |
+| Self-test, plain and with `--encrypt` | **right**, once each, 121 and 139 s |
+| The crash of 1: "Check every 5 min" with Gmail's public page, in six copies | **right: Edge crashed in 0 of 6** (build 66: 8 of 17). GitHub's Windows has since shown the crash as well, with the same version of Edge: at 18 of 20 closings of that page with the new kind of window, and at 0 of 20 with the program's own switches ([run 53238426615](https://github.com/ZevosSky/Comms-hub2/actions/runs/53238426615)) |
+| A question for a password that is answered after 10 s | **right.** With the right pair, made up for this, the page opened three times of three within 0.3 s; after "Cancel" the server's own page came four times of four. Three of these seven came after "Reload" |
+| Installed over build 66 by the agent, with the owner's permission | **right**, at 04:29, in 5 s. All 31 files as `files.txt` has them, and the new version had passed its trial within a minute |
+| Gmail, Calendar, Tasks, Discord and Messenger | **signed in**, at once and again after closing and a new start |
+| The same on the next morning | not done yet |
+
+2 to 5 were not tried here again. GitHub's desktop test films them in each build, and in [build 68](https://github.com/ZevosSky/Comms-hub2/actions/runs/53233563622) it saw none of them: 20 clean changes of 20 to a busy page, no white before and behind
+the question, and it came back after a film. That test has one failure of 505: after such a film a "Cancel" left the place of the page empty.
 
 ## What was wrong the second time
 
@@ -56,7 +72,7 @@ No sign-in was lost in any check, and no mark that a page had stored half a minu
 - **Measured:** ten of Edge's own crash reports are the same: 0xc0000005 at `msedge.dll+0x2571c27` in the main process, WebView2 159.0.4402.78. By Microsoft's public symbols that is `views::HWNDMessageHandler::CloseNow`, `OnDestroy`, `aura::WindowTreeHost::DestroyCompositor`, which reads memory that has been freed. All ten name the window `WebView2MinimalFrame`.
 - **Cause:** a fault of Edge. This kind of window is new, and Microsoft switches it on by a configuration that Edge loads, since version 157; the cloud session found that in [WebView2Feedback 5810](https://github.com/MicrosoftEdge/WebView2Feedback/issues/5810), where it breaks something else.
 - **Repair, tried with a changed copy of build 66:** `--disable-features=msWebView2EnableMinimalWindow`. In Edge's own figures this kind of window is then gone, and no closing of 17 brought Edge down.
-- **Not known:** how often it happens with pages that are signed in. In the owner's copy Edge has left no mark of such a crash (looked at were only the names and dates of its files). A check of a signed-in Gmail takes about 20 s, perhaps too short for it. Until a build has the switch "Check every 5 min" should stay off.
+- **Not known:** how often it happens with pages that are signed in. In the owner's copy Edge has left no mark of such a crash (looked at were only the names and dates of its files). A check of a signed-in Gmail takes about 20 s, perhaps too short for it. Build 68 has the switch.
 
 ### 2. Between Gmail and Messenger the program's ground can show for a moment
 
@@ -95,6 +111,7 @@ No sign-in was lost in any check, and no mark that a page had stored half a minu
 | --- | --- |
 | Build 65 | Run 53183515461, commit be78df1. .zip `3EE6E14DCDF87D3BA806B5F4291C37381798D227A7DB27A77DF24955B3BAAA83`, installer `4B1D3AAD7B9E204FDC07479C0C9D663F3420C9FE5B8575A9A59863A6B2030F2B` |
 | Build 66 | Run 53200098029, commit 2b7bf5f. .zip `BA36A4CD709FBD6E9725D5EF4283C4FC15CA05CD3D2EDEBA31E77C8D81979FDF`, installer `E5A11989A40205FBBDF012752D2450DBB61CC14A2DEE8961CC3E4DD006CC2E85` |
+| Build 68 | Run 53233563622, commit a23acdd. .zip `182D4AD30F5AA4CF8B9AEDFD407026264ECCC0CA632C6065F8C387A4DAD65474`, installer `5A777694C60D7100F899B354764F9CAF9D923388AB7A166ABA713E4964159C06` |
 | Windows, WebView2 | 11 Home 26H2, 26300.10251; 159.0.4402.78 |
 | The PC | The one of the second check, one screen, on mains |
 | Load | 361 to 410 processes with 206,000 to 232,000 handles |
@@ -178,9 +195,9 @@ Build 66, each in a copy of its own with an empty folder, 2027-01-02 from 00:09 
 
 ## What is left
 
-1. **With the owner.** Numbers of the list in [WINDOWS-CHECK.md](WINDOWS-CHECK.md): the look on the next morning with build 66 (7), an unsent mail for twelve minutes (8), standby (9), a real alert, and whether any comes from Messenger (10), a call or a stream in
-   Discord (11), and "Start at login" with a restart (12). Gmail checked every five minutes (13) waits for a build with the switch of 1 above.
-2. **With the next builds:** 1 once more with the switch in it (run 53227091960 is the first), then 2 to 5, which are being repaired. Nothing of that is in build 66.
+1. **With the owner.** Numbers of the list in [WINDOWS-CHECK.md](WINDOWS-CHECK.md): the look on the next morning with build 68 (4), an unsent mail for twelve minutes (5), standby (6), a real alert, and whether any comes from Messenger (7), a call or a stream in
+   Discord (8), "Start at login" with a restart (9), and after that morning Gmail checked every five minutes (10).
+2. **With the next builds:** the folders for apps, when a build has them.
 3. Not done: Slack, Teams and calls, a passkey, Google Messages, WeChat, a second monitor, the scale changed while the program runs, "Send test alert", lines 13 and 15 to 17 of the owner's list, the memory with real accounts, and the old program beside the new one. Not repeated, because right the second time: 1.3/1, 3 to 6 and 8.
 
 ## For whoever checks next

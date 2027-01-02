@@ -13,8 +13,8 @@
 #include "engine/qtwebengine/QtWebView.h"
 #include "platform/OwnMemory.h"
 
+#include <QDeadlineTimer>
 #include <QDir>
-#include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
@@ -115,15 +115,13 @@ bool hasOpen(const std::filesystem::path& file)
  * Chromium goes on writing the cookies after a profile has gone. The next one would find them locked and have none, for as long as its page
  * lives: the app looks signed out. Not in an event loop, because whoever wants the page wants it now.
  */
-void waitForLastWrites([[maybe_unused]] const QString& folder)
+void waitForLastWrites([[maybe_unused]] const QString& folder, [[maybe_unused]] QDeadlineTimer patience)
 {
 #ifdef Q_OS_LINUX
     const QString real = QFileInfo(folder).canonicalFilePath();
     if (real.isEmpty()) { return; }
     const std::filesystem::path cookies(QFile::encodeName(real + u"/data/Cookies"_s).toStdString());
-    QElapsedTimer waiting;
-    waiting.start();
-    while (hasOpen(cookies) && !waiting.hasExpired(LastWritesMs)) { QThread::msleep(2); }
+    while (hasOpen(cookies) && !patience.hasExpired()) { QThread::msleep(2); }
 #endif
 }
 
@@ -193,6 +191,12 @@ QtWebEngineEngine::~QtWebEngineEngine()
 {
     clearStartEnvironment(); // When there never was a page: this process may become the next Comms Hub.
     waitForPages();
+    // Whoever comes next may be the next start of Comms Hub, and that cannot see what this process still writes.
+    QSet<QString> gone = m_seen;
+    for (const auto& [id, slot] : m_slots) { if (slot.host.use_count() > 1) { gone.remove(id); } } // A page that is still there keeps the file open.
+    m_slots.clear();
+    const QDeadlineTimer patience(LastWritesMs);
+    for (const QString& id : std::as_const(gone)) { waitForLastWrites(folderOf(id), patience); }
     m_quitting.release();
     m_disk.waitForDone();
     // Now and then Chromium writes the index of a cache long after its profile has gone. The next start takes it away.
@@ -263,7 +267,7 @@ std::shared_ptr<ProfileHost> QtWebEngineEngine::hostFor(const QString& id)
         m_slots.erase(id);
         return nullptr;
     }
-    if (m_seen.contains(id)) { waitForLastWrites(folder); }
+    if (m_seen.contains(id)) { waitForLastWrites(folder, QDeadlineTimer(LastWritesMs)); }
     // Not everything could be deleted, and now somebody may sign in here anew.
     QFile::remove(folder + u'/' + DeleteMark);
     if (m_options.beginsNewLogs) { beginNewLogs(folder + u"/data"_s, profileFolderOf(id)); }

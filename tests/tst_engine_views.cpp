@@ -1373,6 +1373,7 @@ private slots:
             }
             m_engine->releaseProfile(id);
             QTRY_COMPARE(liveProfiles(), 0);
+            if (number == "3") { QVERIFY(startEngine(true)); } // As when somebody quits and starts again at once.
             const Shown view(makeView(id));
             LOAD(view, m_site->url(u"/check"_s));
             EXPECT_TITLE(view, u"c:account=%1; session=%1"_s.arg(QLatin1StringView(number)));

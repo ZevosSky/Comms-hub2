@@ -2539,18 +2539,15 @@ private:
         if (!tile) { return; }
         const RECT below { area.left, area.bottom - heightOf(area) / 4, area.right, area.bottom }; // Where the question does not reach.
         click(tile->x, tile->y);
-        for (int i = 1; i <= 2; ++i)
+        if (!asksForPassword(where) || !refusePassword(where)) { return; }
+        const auto reload = m_fingers.find(main, L"Reload");
+        if (!check(reload.has_value(), where + ": there is a button to reload with", m_fingers.names(main))) { return; }
+        const Seam again = filmChange(where + "-reload", below, true, 1500, [&]
         {
-            if (!asksForPassword(where) || !refusePassword(where)) { return; }
-            const auto reload = m_fingers.find(main, L"Reload");
-            if (!check(reload.has_value(), where + ": there is a button to reload with", m_fingers.names(main))) { return; }
-            const Seam again = filmChange(where + print("-reload-%d", i), below, true, 1500, [&]
-            {
-                return clickAt({ (reload->left + reload->right) / 2, (reload->top + reload->bottom) / 2 });
-            });
-            m_report.decides(where + print(": loaded again. Below the question it was white for %.0f ms", again.white) + again.colours);
-            m_report.check(again.white <= 0, where + ": nothing is white before the question", print("for %.0f ms", again.white) + again.colours);
-        }
+            return clickAt({ (reload->left + reload->right) / 2, (reload->top + reload->bottom) / 2 });
+        });
+        m_report.decides(where + print(": loaded again. Below the question it was white for %.0f ms", again.white) + again.colours);
+        m_report.check(again.white <= 0, where + ": nothing is white before the question", print("for %.0f ms", again.white) + again.colours);
         if (!asksForPassword(where)) { return; }
         ShowWindow(main, SW_MINIMIZE);
         comes(where + ": the window is minimised", [&] { return IsIconic(main) && !questionBox(); });
@@ -2565,7 +2562,9 @@ private:
         m_report.decides(where + print(": minimised and brought back. Below the question it was white for %.0f ms", back.white) + back.colours);
         m_report.check(back.white <= 0, where + ": nothing is white below the question", print("for %.0f ms", back.white) + back.colours);
         comes(where + ": the question comes back with the window", [&] { return questionBox().has_value(); });
-        refusePassword(where);
+        // Not refusePassword(): after a second no Edge 158 did not ask the server again, and the place stayed empty.
+        if (const auto box = questionBox()) { PostMessageW(box->handle, WM_CLOSE, 0, 0); }
+        comes(where + ": and goes with a no", [&] { return !questionBox(); });
     }
 
     /** The dock makes way for a window that fills the screen, with everything that belongs to it. */

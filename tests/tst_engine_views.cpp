@@ -4879,6 +4879,43 @@ private slots:
         for (const QWidget* window : QApplication::topLevelWidgets()) { QVERIFY(!window->isVisible() || !window->isFullScreen()); }
     }
 
+    /** The film ends for it, and the page has never left its window. It hears of that only after the answer. */
+    void theBoxOfAPageGoesWithItsWindowAndNotWithAFilm()
+    {
+        m_site->page(u"/full"_s, "<title>0</title><body style='height:90vh'><script>onclick = () => document.documentElement.requestFullscreen();"
+                                 "document.onfullscreenchange = () => { if (!document.fullscreenElement) { return; }"
+                                 "setTimeout(() => { document.title = confirm('one') + ' ' + confirm('two'); }, 100); }</script>" + InputProbe);
+        QWidget whole;
+        new QVBoxLayout(&whole);
+        const Shown view(makeView());
+        LOAD(view, m_site->url(u"/full"_s));
+        QVERIFY(acceptsInput(*view.view));
+        const QSignalSpy films(view.view.get(), &WebView::fullScreenChanged);
+        qint64 stood = -1;
+        const QWidget* second = nullptr;
+        QElapsedTimer first;
+        QTimer person;
+        connect(&person, &QTimer::timeout, this, [&]
+        {
+            auto* const box = qobject_cast<Box*>(QApplication::activeModalWidget());
+            if (box && box->detail() == "one"_L1 && !first.isValid()) { first.start(); }
+            else if (box && box->detail() == "one"_L1 && stood < 0 && first.elapsed() > 300)
+            {
+                stood = first.elapsed();
+                whole.layout()->addWidget(view->widget());
+                whole.show();
+            }
+            else if (box && box->detail() == "one"_L1 && first.elapsed() > 3000) { box->accept(); }
+            else if (box && box->detail() == "two"_L1) { second = box->parentWidget()->window(); box->accept(); }
+        });
+        person.start(20);
+        QTest::mouseClick(inputOf(*view.view), Qt::LeftButton, {}, QPoint(200, 200));
+        EXPECT_TITLE(view, u"false true"_s);
+        QCOMPARE(films.count(), 2);
+        QVERIFY(stood > 300);
+        QCOMPARE(second, &whole);
+    }
+
     void theDesktopMayLeaveFullScreenButNotWhileItStarts()
     {
 #if __has_include(<QWebEngineView>)

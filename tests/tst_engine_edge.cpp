@@ -11,6 +11,7 @@
 #include "engine/common/SignInDialog.h"
 #include "engine/webview2/WebView2ProfileEraser.h"
 #include "engine/webview2/WebView2View.h"
+#include "platform/UserHere.h"
 #include "platform/dock/DockStage.h"
 #endif
 
@@ -209,6 +210,7 @@ struct Edge
         page.tells(&ICoreWebView2::add_ProcessFailed, processFailed);
         page.tells(&ICoreWebView2::add_PermissionRequested, permissionRequested);
         page.tells(&ICoreWebView2::add_ScriptDialogOpening, scriptDialogOpening);
+        page.tells(&ICoreWebView2::add_ContainsFullScreenElementChanged, fullScreenChanged);
         page.tells(&ICoreWebView2_4::add_FrameCreated, frameCreated);
         page.tells(&ICoreWebView2_4::add_DownloadStarting, downloadStarting);
         page.tells(&ICoreWebView2_24::add_NotificationReceived, notificationReceived);
@@ -312,6 +314,16 @@ struct Edge
         event([&] { navigationCompleted->Invoke(page.as<ICoreWebView2>(), args.as<ICoreWebView2NavigationCompletedEventArgs>()); });
     }
 
+    /** The page fills the screen, or has stopped doing so. */
+    void filmPlays(bool on)
+    {
+        page.gives(&ICoreWebView2::get_ContainsFullScreenElement, on ? TRUE : FALSE);
+        event([&] { fullScreenChanged->Invoke(page.as<ICoreWebView2>(), nullptr); });
+    }
+
+    /** With a box, and stands still. */
+    void pageWaits() { event([&] { scriptDialogOpening->Invoke(page.as<ICoreWebView2>(), box.as<ICoreWebView2ScriptDialogOpeningEventArgs>()); }); }
+
     /** To what the app has asked over DevTools. */
     void answer(HRESULT result, LPCWSTR json = L"{}")
     {
@@ -362,6 +374,7 @@ struct Edge
     ComPtr<ICoreWebView2ProcessFailedEventHandler> processFailed;
     ComPtr<ICoreWebView2PermissionRequestedEventHandler> permissionRequested;
     ComPtr<ICoreWebView2ScriptDialogOpeningEventHandler> scriptDialogOpening;
+    ComPtr<ICoreWebView2ContainsFullScreenElementChangedEventHandler> fullScreenChanged;
     ComPtr<ICoreWebView2FrameCreatedEventHandler> frameCreated;
     ComPtr<ICoreWebView2FrameDestroyedEventHandler> frameDestroyed;
     ComPtr<ICoreWebView2NotificationReceivedEventHandler> notificationReceived;
@@ -505,6 +518,7 @@ private slots:
     void aReloadKeepsTheQuestion();
     void theQuestionGoesWithItsPage();
     void theQuestionComesBackWithTheDock();
+    void theBoxOfAPageGoesWithItsWindowAndNotWithAFilm();
     void aBoxThatIsDestroyedIsANo();
     void aPageIsMutedBeforeItGoesAnywhere();
     void aCheckTakesNoHeldCookiesForASignOut();
@@ -1491,6 +1505,50 @@ void TestEdge::theQuestionComesBackWithTheDock()
     QTRY_VERIFY(!page.box());
     QVERIFY(second.isRefused());
     page.view.widget()->setParent(nullptr);
+#endif
+}
+
+/** The film ends for it, and the page has never left its window. Edge says so once more when the box is open already. */
+void TestEdge::theBoxOfAPageGoesWithItsWindowAndNotWithAFilm()
+{
+#ifdef Q_OS_WIN
+    Edge edge;
+    QWidget whole; // Goes last. When the second of two windows that have shown a page goes first, Qt crashes without a screen ("offscreen", 6.11.2).
+    Opened page(edge);
+    QVERIFY2(page.isThere(), qPrintable(page.failures.join(u'\n')));
+    QVERIFY(edge.mayGo(New, false));
+    edge.documentComes(false);
+    edge.navigationEnds(200);
+    QList<bool> films;
+    connect(&page.view, &WebView::fullScreenChanged, this, [&films](bool on) { films.append(on); });
+    const auto box = [&page] { return page.view.widget()->findChild<Box*>(); };
+    const auto answered = [&edge] { return edge.boxWaits.calls(&ICoreWebView2Deferral::Complete); };
+
+    page.window.activateWindow();
+    const bool mayFilm = isUserHere();                      // Not without a screen: no window of ours is in front then.
+    edge.filmPlays(true);
+    QCOMPARE(films, mayFilm ? QList<bool> { true } : QList<bool>());
+    edge.pageWaits();
+    QTRY_VERIFY(box());
+    QCOMPARE(films, mayFilm ? (QList<bool> { true, false }) : QList<bool>());
+    edge.filmPlays(false);
+    QTest::qWait(50);
+    QVERIFY(box() && box()->isVisible());
+    QCOMPARE(answered(), 0);
+
+    page.view.widget()->setParent(&whole);
+    page.view.widget()->show();
+    whole.show();
+    QTRY_VERIFY(!box());
+    QCOMPARE(answered(), 1);
+    QCOMPARE(edge.box.calls(&ICoreWebView2ScriptDialogOpeningEventArgs::Accept), 0);
+
+    edge.pageWaits();
+    QTRY_VERIFY(box());
+    QCOMPARE(box()->parentWidget()->window(), &whole);
+    box()->accept();
+    QCOMPARE(answered(), 2);
+    QCOMPARE(edge.box.calls(&ICoreWebView2ScriptDialogOpeningEventArgs::Accept), 1);
 #endif
 }
 

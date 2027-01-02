@@ -19,11 +19,12 @@ namespace hub
 namespace
 {
 
-/** Tells when a page may have gone out of sight, for as long as its box is open. Belongs to the box. */
+/** Looks for its box whether somebody can still see it. Belongs to the box. */
 class Sight final : public QObject
 {
 public:
-    Sight(QWidget& page, QWidget& box, std::function<void()> look) : QObject(&box), m_box(box), m_look(std::move(look))
+    Sight(QWidget& page, QWidget& box, std::function<bool()> stays, std::function<void()> end)
+        : QObject(&box), m_page(page), m_box(box), m_home(page.window()), m_stays(std::move(stays)), m_end(std::move(end))
     {
         for (QWidget* one = &page; one; one = one->parentWidget()) { one->installEventFilter(this); }
     }
@@ -39,7 +40,7 @@ protected:
         case QEvent::WindowStateChange:
         case QEvent::DynamicPropertyChange:                 // DockStage::MakesWay: folded behind a film, the dock does not come back.
             // Later: a page also changes its place without going, and comes back within the same turn.
-            QMetaObject::invokeMethod(this, [this] { if (!m_box.isHidden()) { m_look(); } }, Qt::QueuedConnection);
+            QMetaObject::invokeMethod(this, &Sight::look, Qt::QueuedConnection);
             break;
         default: break;
         }
@@ -47,8 +48,18 @@ protected:
     }
 
 private:
+    void look()
+    {
+        // Answered already, or not on the screen yet (Sheet::setVisible()): then it comes up where the page is by that time.
+        if (m_box.isHidden()) { m_home = m_page.window(); }
+        else if (m_page.window() != m_home || !m_stays()) { m_end(); }
+    }
+
+    const QWidget& m_page;
     const QWidget& m_box;
-    const std::function<void()> m_look;
+    QPointer<QWidget> m_home;                               ///< The dock's window goes before the next one is made, which can get its address.
+    const std::function<bool()> m_stays;
+    const std::function<void()> m_end;
 };
 
 } // namespace
@@ -62,9 +73,9 @@ bool isInFront(const QWidget& page, const QWidget* fullScreen)
     return page.isEnabled() && place.isVisible() && !place.window()->isMinimized();
 }
 
-void watchSight(QWidget& page, QWidget& box, std::function<void()> look)
+void watchSight(QWidget& page, QWidget& box, std::function<bool()> stays, std::function<void()> end)
 {
-    new Sight(page, box, std::move(look));                  // Its child.
+    new Sight(page, box, std::move(stays), std::move(end)); // Its child.
 }
 
 PageMessages::PageMessages(Page page, std::function<qint64()> clock) : m_page(std::move(page)), m_clock(std::move(clock)) {}
@@ -145,7 +156,7 @@ void PageMessages::ask(const Message& message, std::function<void(const Answer&)
     });
     // One that goes down with the window it belongs to does not say that it has finished.
     QObject::connect(box, &QObject::destroyed, box, [this] { settle({}); });
-    watchSight(*m_page.widget(), *box, [this] { if (!m_page.isInFront()) { withdraw(); } });
+    watchSight(*m_page.widget(), *box, m_page.isInFront, [this] { withdraw(); });
     box->show();
     box->raise();
 }

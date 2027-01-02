@@ -273,6 +273,112 @@ private slots:
         QVERIFY(desk.answers.isEmpty());
     }
 
+    void aBoxGoesWhenItsPageMovesToAnotherWindow_data()
+    {
+        QTest::addColumn<bool>("goesFirst");
+        QTest::newRow("from the dock, whose window goes first") << true;    // The next one may be made where it was.
+        QTest::newRow("to the dock, and the window goes later") << false;
+    }
+
+    /** Windows ends the box with the window, and says nothing. The page would stand still for ever. */
+    void aBoxGoesWhenItsPageMovesToAnotherWindow()
+    {
+        QFETCH(const bool, goesFirst);
+        for (const Kind kind : { Kind::Alert, Kind::Confirm, Kind::Prompt, Kind::Leave })
+        {
+            std::optional<QWidget> dock(std::in_place);
+            QWidget other;
+            Desk desk;                                      // The last one, so that its page is out of them before they go.
+            desk.page.setParent(&*dock);
+            dock->show();
+            desk.page.show();
+            desk.ask(kind);
+            const QPointer<Box> box = desk.box();
+            QVERIFY(box);
+
+            desk.page.setParent(nullptr);
+            if (goesFirst) { dock.emplace(); }
+            QWidget* const next = goesFirst ? &*dock : &other;
+            desk.page.setParent(next);
+            desk.page.show();
+            next->show();
+            QVERIFY(isInFront(desk.page, nullptr));
+            QTRY_COMPARE(desk.answers, QStringList { u"no"_s });
+            QTRY_VERIFY(!box);
+            desk.take();
+
+            // The page goes on, and somebody sees what it asks next.
+            desk.ask(kind);
+            QVERIFY(desk.box());
+            QCOMPARE(desk.box()->parentWidget()->window(), next);
+            QTest::qWait(50);
+            QVERIFY(desk.answers.isEmpty());
+            desk.box()->done(1);
+            QVERIFY(desk.take().constFirst().startsWith(u"yes"_s) || kind == Kind::Alert);
+        }
+    }
+
+    /** It asks the next one in the very moment of the answer, and the page has told more than once that it has moved. */
+    void theNextBoxComesInTheNewWindow()
+    {
+        QWidget other;
+        Desk desk;
+        desk.messages->ask({ Kind::Confirm, Own, {}, {} }, [&](const PageMessages::Answer& answer)
+        {
+            desk.answers.append(answer.yes ? u"yes"_s : u"no"_s);
+            desk.ask(Kind::Prompt);
+        });
+        desk.page.setParent(&other);
+        other.show();
+        desk.page.show();
+        desk.page.setEnabled(false);
+        desk.page.setEnabled(true);
+        QTRY_COMPARE(desk.answers, QStringList { u"no"_s });
+        QTest::qWait(50);
+        QVERIFY(qobject_cast<TextBox*>(desk.box()));
+        QCOMPARE(desk.box()->parentWidget()->window(), &other);
+        QCOMPARE(desk.answers.size(), 1);
+        desk.box()->accept();
+        QCOMPARE(desk.take().constLast(), u"yesProposal"_s);
+    }
+
+    /** A window that a page has opened stays when the program changes between the dock and the full window. */
+    void theBoxOfAnotherWindowStays()
+    {
+        QWidget other;
+        Desk popup;
+        Desk desk;
+        popup.ask(Kind::Confirm);
+        QVERIFY(popup.box());
+        desk.page.setParent(&other);
+        desk.window.hide();
+        other.show();
+        desk.page.show();
+        QTest::qWait(50);
+        QVERIFY(popup.box());
+        QVERIFY(popup.answers.isEmpty());
+    }
+
+    /** On Wayland it is not shown before the user is back (Sheet::setVisible()), and by then the page may be in the other window. */
+    void aBoxThatIsNotShownYetGoesAlong()
+    {
+        QWidget other;
+        Desk desk;
+        desk.ask(Kind::Confirm);
+        const QPointer<Box> box = desk.box();
+        box->hide();
+        desk.page.setParent(&other);
+        other.show();
+        desk.page.show();
+        QTest::qWait(50);
+        box->show();
+        desk.page.setEnabled(false);
+        desk.page.setEnabled(true);
+        QTest::qWait(50);
+        QVERIFY(box && box->isVisible());
+        QVERIFY(desk.answers.isEmpty());
+    }
+
     void whoeverAsksThePageLearnsOfItsBoxes()
     {
         Desk desk;

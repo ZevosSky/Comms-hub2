@@ -3,11 +3,11 @@
  * @brief The boxes a page may raise, in both engines: alert, confirm, prompt and "Leave this page?".
  *
  * A page stands still until its box is answered. So a page that nobody can see is answered at once, a box goes with its page
- * or when that goes out of sight, and every message gets exactly one answer.
+ * or when that goes out of sight or to another window, and every message gets exactly one answer.
  *
  * Leaving is decided by two things: nothing that was typed is lost, and nobody is held. Out of sight a page stays when it
  * wants to go by itself, and goes when the app sends it away, because the app has asked before (HubApp::reloadService). In
- * front of somebody the box asks.
+ * front of somebody the box asks. When that is taken back the page stays, whoever wanted it to go: they can ask again.
  *
  * Frames of other sites, often adverts, are counted apart from the app: none of them can use up its boxes. One that goes on
  * and on is no longer asked whether it wants to be left either.
@@ -31,8 +31,11 @@ class Box;
 
 /** Whoever has the app open has this page before them, though it may still be hidden behind words until it has loaded. */
 bool isInFront(const QWidget& page, const QWidget* fullScreen);
-/** Runs `look` when the page may have gone out of sight, for as long as its box is open. */
-void watchSight(QWidget& page, QWidget& box, std::function<void()> look);
+/**
+ * Runs `end` when nobody sees the box of this page any more: the page is in another window than the one the box came up in, or something has
+ * changed with it and `stays` says no. Windows ends a box with the window that it belongs to, and Qt goes on believing that it is open.
+ */
+void watchSight(QWidget& page, QWidget& box, std::function<bool()> stays, std::function<void()> end);
 
 class PageMessages
 {
@@ -59,7 +62,8 @@ public:
         QString name;
         std::function<QUrl()> url;
         std::function<bool()> isInFront;
-        std::function<QWidget*()> widget;                   ///< Never null while isInFront() says yes. The box belongs to it.
+        /** Never null while isInFront() says yes. The box belongs to it. It stays in its window when a film takes the picture to one of its own. */
+        std::function<QWidget*()> widget;
         std::function<void()> leaveFullScreen;              ///< The box lies over the window behind it.
         Qt::WindowModality modality = Qt::WindowModal;
     };

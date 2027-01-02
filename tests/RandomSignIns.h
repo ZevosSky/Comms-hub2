@@ -279,7 +279,9 @@ private:
         std::vector<std::shared_ptr<Request>> requests;
         // What is expected.
         bool isMarkKnown = false;                           ///< Edge has confirmed it.
+        bool wasMarkKnown = false;                          ///< Until the last try.
         bool mayBeExpected = false;                         ///< Perhaps it is expected all the same.
+        bool wasUnheard = false;                            ///< The last page went because Edge did not say whether it is there.
         int misses = 0;                                     ///< Pages in a row without it,
         qint64 missedSince = 0;                             ///< and the first of them.
         Session kept;
@@ -681,9 +683,10 @@ private:
             const bool wasMissed = std::exchange(profile.misses, 0) > 0;
             if (result == ProfileKeeper::InUse)
             {
-                if (!wasMissed && !m_wereMissed && !profile.isKeptBusy) { fault(u"refused without a try"_s); }
+                const bool wasUnheard = std::exchange(profile.wasUnheard, false);
+                if (!wasMissed && !wasUnheard && !m_wereMissed && !profile.isKeptBusy) { fault(u"refused without a try"_s); }
                 if (!profile.mayBeRefused && !profile.isKeptBusy) { fault(u"refused, and nobody has the file"_s); }
-                profile.isMarkKnown = true;                 // It is still expected.
+                profile.isMarkKnown = profile.isMarkKnown || std::exchange(profile.wasMarkKnown, false); // Then it is still expected.
                 // Everybody who waits hears it at once.
                 m_wereMissed = true;
                 m_timers.emplace(m_now, [this] { m_wereMissed = false; });
@@ -698,6 +701,7 @@ private:
         if (page->isClosed || page->app >= 0) { fault(u"the page is closed, or somebody else has it"_s); return; }
         if (page->life->browser != app.browser) { fault(u"the page is in another browser"_s); return; }
         for (const auto& request : profile.requests) { request->isGivenUp = true; }
+        profile.wasMarkKnown = false;
         app.state = App::State::HasPage;
         app.page = page;
         page->app = app.index;
@@ -1193,6 +1197,7 @@ private:
                 if (page.isLastTry && !page.life->isSeenHeld)
                 {
                     // It is not expected again before it is confirmed, unless nobody took this page.
+                    profile.wasMarkKnown = profile.isMarkKnown;
                     profile.isMarkKnown = page.life->isMarkKnown = false;
                     profile.mayBeExpected = true;
                 }
@@ -1628,7 +1633,8 @@ private:
         if (!life.isUsed)
         {
             const bool isLate = page.isNeverTold || (!page.wasTold && page.knockedAt >= 0 && m_awake - page.knockedAt >= ProfileKeeper::KnockMs);
-            life.isHelpless = !page.isMarkKnown || isLate || page.isUntold || page.isLastTry;
+            // Who knew that somebody has the file, and could not find our cookie, had to say so.
+            life.isHelpless = !life.isSeenHeld && (!page.isMarkKnown || isLate || page.isUntold || page.isLastTry);
             life.misses = profile.misses;
             if (life.hasTried && !life.hasFile) { missed(life); }
             if (life.isLess && !isEraser) { less(life); }
@@ -1677,6 +1683,8 @@ private:
         if (page.app >= 0 && !m_isEnding) { fault(u"a page is closed that an app has"_s); }
         if (m_isEnding || life.isOver) { return; }
         life.maySayNo = life.maySayNo || !life.isMarkKnown; // A page that is closed answers no more.
+        const bool isLate = !page.wasTold && page.knockedAt >= 0 && m_awake - page.knockedAt >= ProfileKeeper::KnockMs;
+        m_profiles.at(static_cast<std::size_t>(life.profile)).wasUnheard = !page.wasUsed && (isLate || page.isUntold);
         if (!page.wasUsed && life.hasTried && !life.hasFile) { ++m_tally.missed; }
         const App* first = nullptr;                         // Of those who wait.
         for (const App& app : m_apps)
@@ -1686,7 +1694,7 @@ private:
         if (!first || first->browser != life.browser) { return; }
         const bool isExpected = page.isMarkKnown || m_profiles.at(static_cast<std::size_t>(life.profile)).mayBeExpected;
         const bool mayBeForgotten = life.isForgotten || page.restoredAt >= 0;
-        if (!page.wasUsed && life.hasFile && page.wasTold && !isExpected && !mayBeForgotten)
+        if (!page.wasUsed && life.hasFile && page.wasTold && !isExpected && !mayBeForgotten && !life.isSeenHeld)
         {
             fault(u"a good page is thrown away for a cookie that nobody expects"_s);
         }

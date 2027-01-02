@@ -473,6 +473,8 @@ private slots:
     void aStoreThatWasNotOpenedIsOpenedAgain();
     void givesUpAfterThreeMoreTries();
     void nobodyGetsAProfileThatSomebodyElseHas();
+    void aHeldProfileIsNeverOpenedWithoutAWord_data();
+    void aHeldProfileIsNeverOpenedWithoutAWord();
     void aLateAnswerStillCounts();
     void aMissingMarkCostsTimeOnlyOnce();
     void anEdgeThatTakesNoMarksCostsTimeOnlyOnce();
@@ -583,7 +585,10 @@ void TestSignIn::doesNotWaitWithoutReason()
 void TestSignIn::looksMoreSeldomAndNotForEver()
 {
     Fixture test;
-    test.edge.sees = CookieFile::Held; // A backup reads the file, say.
+    test.keeper->close(test.awake(), End::Closed);
+    test.edge.run(5000);
+    test.edge.log.clear();
+    test.edge.sees = CookieFile::Held; // A backup reads the file, say, and lets Edge read it too.
     test.open();
     test.edge.run(ProfileKeeper::GateMs - 1);
     QCOMPARE(test.edge.log, QStringList());
@@ -591,7 +596,7 @@ void TestSignIn::looksMoreSeldomAndNotForEver()
     QCOMPARE(test.edge.lookedAt.at(1) - test.edge.lookedAt.at(0), 30);
     QVERIFY(test.edge.lookedAt.constLast() - test.edge.lookedAt.at(test.edge.lookedAt.size() - 2) >= 200);
     test.edge.run(200);
-    QCOMPARE(test.edge.log, (QStringList { u"create 1"_s, u"opened 1"_s }));
+    QCOMPARE(test.edge.log, (QStringList { u"create 2"_s, u"opened 2"_s }));
 }
 
 void TestSignIn::waitsOnWhenTheComputerHasSlept_data()
@@ -970,6 +975,45 @@ void TestSignIn::nobodyGetsAProfileThatSomebodyElseHas()
     test.edge.isAlwaysShut = false;
     test.edge.run(5000);
     QCOMPARE(test.edge.log.size(), 4);
+    QVERIFY(test.edge.log.constLast().startsWith(u"opened"_s));
+    QVERIFY(test.isSignedIn());
+}
+
+void TestSignIn::aHeldProfileIsNeverOpenedWithoutAWord_data()
+{
+    QTest::addColumn<bool>("isMarked");
+    QTest::addColumn<bool>("isMute");
+    QTest::newRow("Edge does not answer") << true << true;
+    QTest::newRow("its mark was never noted") << false << false;
+    QTest::newRow("neither") << false << true;
+}
+
+/** Seen once on a slow computer: the app was open and signed out, and nobody was told that somebody had the file. */
+void TestSignIn::aHeldProfileIsNeverOpenedWithoutAWord()
+{
+    QFETCH(bool, isMarked);
+    QFETCH(bool, isMute);
+    Fixture test;
+    if (isMarked)
+    {
+        test.keeper->close(test.awake(), End::Closed);
+        test.edge.run(5000);
+        test.edge.log.clear();
+    }
+    test.edge.stores[Fixture::Name].heldUntil = test.edge.now + 60'000;
+    test.edge.isMute = isMute;
+    test.open();
+    test.edge.run(ProfileKeeper::RetryUntilMs + ProfileKeeper::KnockMs);
+    QCOMPARE(test.edge.log.constLast(), u"in use"_s);
+    QVERIFY(test.edge.log.filter(u"opened"_s).isEmpty());
+    QVERIFY(test.edge.stores[Fixture::Name].pages.empty());
+
+    test.edge.isMute = false;
+    test.edge.run(60'000);
+    test.edge.log.clear();
+    test.open();
+    test.edge.run(5000);
+    QCOMPARE(test.edge.log.size(), 2);
     QVERIFY(test.edge.log.constLast().startsWith(u"opened"_s));
     QVERIFY(test.isSignedIn());
 }

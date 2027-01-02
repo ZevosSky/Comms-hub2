@@ -490,7 +490,8 @@ void ProfileKeeper::created(const QString& name, const void* browser, quint64 st
     if (isShared) { change(name); }
     else if (profile.wishes.empty() || profile.wishes.front().wish.browser != opening->browser) { ready(name); }
     // The file of the entries can be lost, and our cookie in a profile that is empty by now would make it look like the right one.
-    else if (m_marks.contains(name) || profile.hasOurs) { knock(name); }
+    // While somebody has the file, only a mark can tell that Edge has it too, also if none is expected: it may not have been noted in time.
+    else if (m_marks.contains(name) || profile.hasOurs || opening->file == CookieFile::Held) { knock(name); }
     else
     {
         // A new profile, or one from before there were marks. A slow Edge may need seconds to answer, and the answer tells nothing.
@@ -561,7 +562,9 @@ void ProfileKeeper::knocked(const QString& name, quint64 knock, std::optional<bo
     opening->waited += m_world.now() - std::exchange(opening->knockedAt, m_world.now());
     if (!found)
     {
-        restore(name);
+        // Edge may be waiting for the file as well, and whoever got this page would sign in to it for nothing.
+        if (opening->file == CookieFile::Held) { refuse(name); }
+        else { restore(name); }
         return;
     }
     opening->knock = 0;

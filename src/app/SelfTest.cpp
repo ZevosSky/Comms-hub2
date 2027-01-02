@@ -941,7 +941,8 @@ private:
     static QString brokenBrowsers();
 
     static inline QStringList s_notes;
-    static inline QStringList s_breaks;  ///< What the program says when its browser ends.
+    static inline QStringList s_breaks;  ///< What the program says when its browser ends,
+    static inline QStringList s_ofHeld;  ///< and about m_held, whose check goes on during others.
     static inline QtMessageHandler s_handler = nullptr;
 
     const QString m_a = u"selftest-a"_s;
@@ -1285,6 +1286,7 @@ bool SelfTest::processesGone(const QSet<qint64>& processes)
 void SelfTest::keepNote(QtMsgType type, const QMessageLogContext& context, const QString& message)
 {
     if (message.startsWith(QLatin1StringView(BrowserBroke))) { s_breaks.append(message); }
+    if (message.contains("selftest-held"_L1)) { s_ofHeld.append(message); }
     if (qstrcmp(context.category, "hub.signins") == 0) { s_notes.append(message); }
     else { s_handler(type, context, message); }
 }
@@ -1987,6 +1989,7 @@ QString SelfTest::saysWhoHasTheFile()
 {
     if (!waitFor([&]() { return m_isToldOfTheFile; }))
     {
+        for (const QString& note : std::as_const(s_ofHeld)) { print(u"      "_s + note); }
         return m_server.take(m_held, u"loaded"_s) ? u"the app was opened without its sign-in"_s : u"nobody was told"_s;
     }
     const QString problem = comesBack(m_held);

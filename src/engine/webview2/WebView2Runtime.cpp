@@ -40,10 +40,14 @@ constexpr auto OldestRuntime = L"110.0.1587.40";
  * The list of servers that may have the account of Windows for the asking (NTLM, Negotiate) has one name on it, which nobody can
  * have. Without a list that is every server that Windows counts to the company's network, and a stranger on the same Wi-Fi may be
  * one. Such a server now has to ask, see View::onPasswordRequest().
+ * Some versions of Edge, 159 for one, give each page a new kind of window, the "minimal" one. There Edge's main process, and with it every open
+ * page, could end when a page was closed that had been out of sight for two minutes. Microsoft does not document the name of that feature. It is
+ * from https://github.com/MicrosoftEdge/WebView2Feedback/issues/5810, and an Edge that does not know it ignores it.
  * Nothing here may touch the sandbox, site isolation, SmartScreen or debugging.
  */
 constexpr auto BrowserArguments =
-    L"--autoplay-policy=no-user-gesture-required --disk-cache-size=67108864 --auth-server-allowlist=comms-hub.invalid";
+    L"--autoplay-policy=no-user-gesture-required --disk-cache-size=67108864 --auth-server-allowlist=comms-hub.invalid "
+    L"--disable-features=msWebView2EnableMinimalWindow";
 
 /** With --no-gpu. Edge still has its process for drawing, without the driver of the card in it. */
 constexpr auto WithoutGraphicsCard = L" --disable-gpu";

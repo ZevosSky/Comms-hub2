@@ -745,6 +745,7 @@ void TestEdge::theFolderIsForUsAlone()
         QVERIFY(runtime.hasEnvironment());
         QCOMPARE(edge.isForUsAlone, guest == Guest::No);
         QVERIFY(edge.switches.contains(u"--auth-server-allowlist=comms-hub.invalid"_s)); // Nobody gets the account of Windows unasked.
+        QVERIFY(edge.switches.contains(u"--disable-features=msWebView2EnableMinimalWindow"_s)); // Closing a page could end Edge.
         QVERIFY(!edge.switches.contains(u"gpu"_s));
     }
 #endif

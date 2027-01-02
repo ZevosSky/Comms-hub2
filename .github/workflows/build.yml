@@ -108,11 +108,13 @@ jobs:
           $version = (Select-String CMakeLists.txt -Pattern "^project\(CommsHub VERSION ([0-9.]+)").Matches[0].Groups[1].Value
           & "$env:RUNNER_TEMP/nsis/NSIS/makensis.exe" /V2 "/DVERSION=$version" "/DSTAGE=$pwd\stage" "/DOUT=$pwd\Comms-Hub-Native-Setup.exe" packaging/windows/installer.nsi
           Compress-Archive stage/* Comms-Hub-Native-windows-x64.zip
+      # The newest one, as users have it, for the machines are behind. Here and not in "windows-desktop", because the self-test and the stress test ask
+      # the most of Edge. What goes wrong here and not there may come from the newer Edge, and the log says which one it was.
       - name: WebView2 runtime
         if: ${{ !cancelled() }}
         shell: pwsh
         timeout-minutes: 7
-        run: packaging/windows/webview2-runtime.ps1
+        run: packaging/windows/webview2-runtime.ps1 -Newest
       # The only place where the WebView2 half runs for real: pages, isolation, sleep and wake, no process left behind.
       # Built as the README says, and packed, there also with encrypted sign-ins. Start-Process -Wait would also wait for every
       # process that the program leaves behind, which is the very mistake to be found: hence a limit of our own.

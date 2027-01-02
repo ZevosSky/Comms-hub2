@@ -33,6 +33,8 @@ name: Windows lab
 # Or, with "memory", this program and the Electron version 1.4.0, which it replaces, are measured beside each other: with one, five and
 # ten open apps and with one of ten awake. In about 35 minutes, on three machines at the same time. The job "Memory, all rounds" has the
 # table, and what the figures mean is at the top of tests/windows/memory.py. It fails when a page did not come up or a run is missing.
+# Each of them first gets the newest WebView2 runtime, as users have it. Only "over" and "memory" take the one of the machine: the first is not
+# about Edge, and the figures of the second are compared with earlier ones.
 on:
   workflow_dispatch:
     inputs:
@@ -244,7 +246,7 @@ jobs:
         env:
           COMMSHUB_SELF_TEST_WAKINGS: ${{ env.WHAT == 'self-test' && '200' || '' }}
         run: |
-          packaging/windows/webview2-runtime.ps1
+          packaging/windows/webview2-runtime.ps1 -Newest
           windeployqt --release build/comms-hub.dll | Out-Null
           tests/windows/crashes.ps1 keep
           $failed = 0
@@ -271,12 +273,12 @@ jobs:
       # Each of them ends by itself after five minutes at the latest. At the first loss nothing more is started: all that is known then is in the log.
       - name: Storage after an end by force
         if: env.WHAT == 'storage'
-        timeout-minutes: 24
+        timeout-minutes: 27
         shell: pwsh
         env:
           COMMSHUB_SELF_TEST_STORAGE: ${{ inputs.questions == 'storage-before' && 'unmended' || 'mended' }}
         run: |
-          packaging/windows/webview2-runtime.ps1
+          packaging/windows/webview2-runtime.ps1 -Newest
           windeployqt --release build/comms-hub.dll | Out-Null
           tests/windows/crashes.ps1 keep
           $before = $env:COMMSHUB_SELF_TEST_STORAGE -eq "unmended"
@@ -303,7 +305,7 @@ jobs:
         timeout-minutes: 28
         shell: pwsh
         run: |
-          packaging/windows/webview2-runtime.ps1
+          packaging/windows/webview2-runtime.ps1 -Newest
           Copy-Item "$env:RUNNER_TEMP/webview2/build/native/x64/WebView2Loader.dll" build # Only the program and the questions bring it along.
           $env:COMMSHUB_TEST_CHECKS = 300
           $many = Start-Process build/tst_engine_checks.exe "-o many.txt,txt losesNoSignIn" -PassThru
@@ -353,7 +355,7 @@ jobs:
           QT_MESSAGE_PATTERN: "%{if-category}%{category}: %{endif}%{message} (%{time process} s)"
         run: |
           $PSNativeCommandUseErrorActionPreference = $false
-          packaging/windows/webview2-runtime.ps1
+          packaging/windows/webview2-runtime.ps1 -Newest
           windeployqt --release build/comms-hub.dll | Out-Null
           $common = "--input", "system", "--own-screen", "--pages", "web"
           $failed = 0
@@ -388,11 +390,14 @@ jobs:
       # It ends by itself after 19 minutes at the latest. Exit code 2: something hung, but everything else was measured.
       - name: Run the lab
         if: env.WHAT == 'lab'
-        timeout-minutes: 21
+        timeout-minutes: 24
         shell: pwsh
         env:
           QUESTIONS: ${{ inputs.questions }}
-        run: build/webview2_lab.exe $env:QUESTIONS
+        run: |
+          packaging/windows/webview2-runtime.ps1 -Newest
+          build/webview2_lab.exe $env:QUESTIONS
+          exit $LASTEXITCODE
       # As users get it: the same files, and the runtime that they have.
       - name: Stage the program, and the WebView2 runtime
         if: env.NEEDS_STAGE == 'true'
@@ -402,7 +407,7 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           $crt = Get-ChildItem "$env:VCToolsRedistDir/x64" -Directory -Filter "Microsoft.VC*.CRT" | Select-Object -First 1
           python packaging/windows/stage.py build/comms-hub.exe $env:QT_FOLDER "$env:RUNNER_TEMP/webview2" stage $crt.FullName
-          packaging/windows/webview2-runtime.ps1
+          packaging/windows/webview2-runtime.ps1 -Newest
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: env.WHAT == 'memory'
         with:
@@ -431,14 +436,14 @@ jobs:
       # One after the other, because they share a folder. They end by themselves after 19, 8 and 5 minutes at the latest.
       - name: Ask the security questions
         if: env.WHAT == 'security'
-        timeout-minutes: 30
+        timeout-minutes: 33
         shell: pwsh
         env:
           SECURITY: ${{ inputs.security }}
           LETTERS: ${{ inputs.letters }}
         run: |
           $PSNativeCommandUseErrorActionPreference = $false
-          packaging/windows/webview2-runtime.ps1
+          packaging/windows/webview2-runtime.ps1 -Newest
           $failed = 0
           foreach ($one in $(if ($env:SECURITY -eq 'all') { 'disk', 'access', 'hardening' } else { $env:SECURITY })) {
             $folder = 'build'

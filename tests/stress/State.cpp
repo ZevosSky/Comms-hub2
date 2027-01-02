@@ -164,7 +164,13 @@ State stateOf(const HubApp* hub, const Pages& pages)
         if (const auto* box = qobject_cast<const Box*>(window)) { state.boxes.append(box->text()); }
         if (qobject_cast<const MainWindow*>(window) || windowKind(window) == "strip"_L1)
         {
-            for (const AppTile* tile : window->findChildren<AppTile*>()) { if (tile->isVisible() && tile->tile().open) { state.marked.append(tile->id()); } }
+            for (const AppTile* tile : window->findChildren<AppTile*>())
+            {
+                if (!tile->isVisible() || !tile->tile().open) { continue; }
+                const QString open = hub ? hub->config().config().settings.activeServiceId : QString();
+                const bool isInFolder = std::ranges::any_of(tile->tile().apps, [&](const Service& app) { return app.id == open; });
+                state.marked.append(isInFolder ? open : tile->id());
+            }
         }
         if (windowKind(window) != "main"_L1 && windowKind(window) != "bubble"_L1) { continue; }
         const QWidget* bar = window->findChild<TitleBarView*>();

@@ -9,6 +9,7 @@
 #include <QRect>
 #include <QSize>
 #include <QString>
+#include <QStringList>
 #include <QUrl>
 
 #include <optional>
@@ -113,10 +114,21 @@ struct ProgramEntry
     bool operator==(const ProgramEntry&) const = default;
 };
 
+/** Apps that stand together in the rail, see core/Folders.h. */
+struct Folder
+{
+    QString id;                         ///< "folder:1".
+    QString name;                       ///< May be empty.
+    bool isOpen = false;                ///< Its apps are to be seen below it.
+    QStringList apps;                   ///< In the order of the rail. Other programs too.
+    bool operator==(const Folder&) const = default;
+};
+
 struct HubConfig
 {
     QList<Service> services;
     QList<ProgramEntry> programs;       ///< By place. Two with the same one are next to each other, in this order.
+    QList<Folder> folders;
     Settings settings;
     std::optional<WindowPlacement> mainWindow;
     PermissionMemory permissions;

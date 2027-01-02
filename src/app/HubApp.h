@@ -129,6 +129,7 @@ public:
     // HubActions
     void selectService(const QString& id) override;
     void reorderServices(const QStringList& ids) override;
+    void setFolders(const QList<Folder>& folders, const QStringList& ids) override;
     QString saveService(const ServiceDraft& draft) override;
     void removeService(const QString& id, bool deleteData) override;
     void clearData(const QString& id) override;

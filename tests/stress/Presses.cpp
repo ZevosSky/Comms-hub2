@@ -100,6 +100,7 @@ panel::Action actionOf(const PanelRow& row, const QAbstractButton& button)
 bool takesOneClickOnly(const QAbstractButton& button)
 {
     if (qobject_cast<const OptionButton*>(&button)) { return true; }
+    if (const auto* tile = qobject_cast<const AppTile*>(&button)) { return tile->tile().isFolder(); }
     const PanelRow* row = rowAround(button);
     if (!row) { return false; }
     const panel::Verb verb = actionOf(*row, button).verb;
@@ -126,6 +127,7 @@ public:
     {
         std::ranges::stable_sort(m_facts.services, {}, [&](const Service& one) { const qsizetype at = ids.indexOf(one.id); return at < 0 ? ids.size() : at; });
     }
+    void setFolders(const QList<Folder>&, const QStringList&) override { isSure = false; }
     QString saveService(const ServiceDraft&) override { isSure = false; return {}; }
     void removeService(const QString&, bool) override { isSure = false; }
     void setServiceEnabled(const QString& id, bool enabled) override
@@ -229,7 +231,7 @@ bool Presses::foresee(const QAbstractButton& button, Facts& facts) const
     }
     if (const auto* tile = qobject_cast<const AppTile*>(&button))
     {
-        if (tile->tile().isProgram) { return true; }        // Another program is asked for. Nothing of ours changes.
+        if (tile->tile().isProgram || tile->tile().isFolder()) { return true; } // Another program is asked for, or a folder opens. Nothing here changes.
         asksForPage();
         foretell.selectService(tile->id());
         return foretell.isSure;

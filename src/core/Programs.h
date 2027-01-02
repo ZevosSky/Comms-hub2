@@ -48,6 +48,8 @@ Service picture(const Program& program);
 QStringList railOrder(const QStringList& services, const QList<ProgramEntry>& programs);
 /** The reverse: the places after the rail has got this order. Apps that it does not name come after the others. */
 QList<ProgramEntry> placedBy(const QStringList& order, const QStringList& services, QList<ProgramEntry> programs);
+/** Gives both this order. Unknown names are ignored. */
+void putInOrder(HubConfig& config, const QStringList& order);
 /** Only what the table knows, each once, sorted by a place that exists among so many apps. */
 QList<ProgramEntry> normalized(const QList<ProgramEntry>& raw, qsizetype services);
 

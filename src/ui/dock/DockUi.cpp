@@ -12,6 +12,7 @@
  */
 #include "boxes/Corners.h"
 #include "core/Geometry.h"
+#include "core/Folders.h"
 #include "platform/FirstGround.h"
 #include "platform/dock/DockStage.h"
 #include "ui/ClickRow.h"
@@ -837,6 +838,10 @@ private:
         const ServiceRow* row = m_snapshot.find(action.app);
         if (action.verb == panel::Verb::Edit) { editService(action.app); }
         else if (action.verb == panel::Verb::Remove && row) { askToRemove(window(), m_actions, row->service); }
+        else if (const Folder* const folder = folders::byId(m_snapshot.folders, action.app))
+        {
+            askForName(window(), *folder, this, [this, id = folder->id](const QString& name) { perform({ panel::Verb::RenameFolder, id, name }); });
+        }
     }
 
     /** A key the page had no use for comes here too, but Escape there was meant for something in the page. */

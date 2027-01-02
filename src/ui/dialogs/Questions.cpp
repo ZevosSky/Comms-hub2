@@ -22,4 +22,14 @@ void askToRemove(QWidget* parent, HubActions& actions, const Service& service)
     box->open();
 }
 
+void askForName(QWidget* parent, const Folder& folder, QObject* context, const std::function<void(const QString&)>& then)
+{
+    auto* box = new TextBox(QStringLiteral("Rename folder"), QStringLiteral("Name of the folder"), QStringLiteral("Without one it has the names of its apps."),
+                            folder.name, { QStringLiteral("Cancel"), QStringLiteral("Save") }, parent);
+    box->setAttribute(Qt::WA_DeleteOnClose);
+    box->setDefault(1);
+    QObject::connect(box, &Box::finished, context, [box, then](int answer) { if (answer == 1) { then(box->value()); } });
+    box->open();
+}
+
 } // namespace hub

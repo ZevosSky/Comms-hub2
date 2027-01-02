@@ -118,6 +118,15 @@ QList<ProgramEntry> placedBy(const QStringList& order, const QStringList& servic
     return programs;
 }
 
+void putInOrder(HubConfig& config, const QStringList& order)
+{
+    const auto place = [&](const Service& service) { const qsizetype at = order.indexOf(service.id); return at < 0 ? order.size() : at; };
+    std::ranges::stable_sort(config.services, [&](const Service& a, const Service& b) { return place(a) < place(b); });
+    QStringList services;
+    for (const Service& service : std::as_const(config.services)) { services.append(service.id); }
+    config.programs = placedBy(order, services, config.programs);
+}
+
 QList<ProgramEntry> normalized(const QList<ProgramEntry>& raw, qsizetype services)
 {
     QList<ProgramEntry> programs;

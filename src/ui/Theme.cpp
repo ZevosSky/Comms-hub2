@@ -389,8 +389,41 @@ void Theme::paintTile(QPainter& painter, const QRectF& rect, const rail::Tile& t
     paintTileMarks(painter, rect, tile, state, motion);
 }
 
+void Theme::paintFolderGround(QPainter& painter, const QRectF& tiles, bool chosen) const
+{
+    QRectF ground = plateOf(QRectF(tiles.topLeft(), QSizeF(tiles.width(), measure(m_measures.tile))));
+    ground.setBottom(tiles.bottom() - (ground.top() - tiles.top()));
+    theme::fillRounded(painter, ground, m_measures.plateRadius, m_colours.group);
+    if (chosen) { paintFocus(painter, ground.adjusted(-2, -2, 2, 2), m_measures.plateRadius + 2); } // Around it, clear of the plate of the open app.
+}
+
+void Theme::paintFolder(QPainter& painter, const QRectF& rect, const rail::Tile& tile, const ControlState& state, const TileMotion& motion) const
+{
+    if (tile.isUnfolded)
+    {
+        QRectF place(0, 0, measure(20), measure(20));
+        place.moveCenter(rect.center());
+        drawGlyph(painter, Glyph::Folder, place, buttonText(ButtonLook::Sign, state));
+        return;
+    }
+    const int side = measure(m_measures.tileIcon / 2);
+    const int gap = measure(m_measures.tileIcon / 8);
+    // The count stands at the upper right, so that place is the last to be taken.
+    constexpr QPoint Places[] { { 0, 0 }, { 0, 1 }, { 1, 1 }, { 1, 0 } };
+    const int shown = std::min(4, int(tile.apps.size()));
+    const int rows = shown > 2 ? 2 : 1;
+    const QPointF first(rect.center().x() - side - gap / 2.0, rect.center().y() - (rows * (side + gap) - gap) / 2.0);
+    for (int i = 0; i < shown; ++i)
+    {
+        const QPoint at = rows > 1 ? Places[i] : QPoint(i, 0);
+        const QRectF place(first + QPointF(at) * (side + gap), QSizeF(side, side));
+        paintServiceIcon(painter, place, tile.apps.at(i), iconLook(motion.rest > .5));
+    }
+}
+
 void Theme::paintTilePicture(QPainter& painter, const QRectF& rect, const rail::Tile& tile, const ControlState& state, const TileMotion& motion) const
 {
+    if (tile.isFolder()) { paintFolder(painter, rect, tile, state, motion); return; }
     const double full = measure(m_measures.tileIcon);
     const double side = full * (1.0 - .25 * motion.rest);
     const QRectF picture(rect.center().x() - side / 2, rect.center().y() - side / 2, side, side);
@@ -411,7 +444,7 @@ void Theme::paintTileMarks(QPainter& painter, const QRectF& rect, const rail::Ti
 {
     const double full = measure(m_measures.tileIcon);
     const QRectF icon(rect.center().x() - full / 2, rect.center().y() - full / 2, full, full);
-    const QColor ring = state.chosen ? m_colours.chosen : m_colours.frame;
+    const QColor ring = state.chosen ? m_colours.chosen : tile.folder.isEmpty() ? m_colours.frame : m_colours.group;
     const QPoint out = m_measures.tileMark;
     if (tile.loading) { paintLoading(painter, icon, motion.run); }
     painter.save();

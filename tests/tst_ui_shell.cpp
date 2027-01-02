@@ -3,6 +3,7 @@
  * @brief The main window, driven with the mouse and the keyboard against a fake application.
  */
 #include "Screens.h"
+#include "boxes/Box.h"
 #include "ui/Format.h"
 #include "ui/controls/Scroll.h"
 #include "ui/controls/Text.h"
@@ -1818,6 +1819,103 @@ private slots:
         QCOMPARE(shell.app.calls, QStringList());
     }
 
+    /** Dropped on an app or a folder after a rest, an app gets into one. Passed over, or dropped between two, it does what it always did. */
+    void draggingMakesAFolder()
+    {
+        Shell shell;
+        MainWindow* window = shell.window.get();
+        const auto order = [&] { return railOrder(window).join(u','); };
+        const auto folders = [&]
+        {
+            QStringList all;
+            for (const Folder& folder : std::as_const(shell.app.snapshot.folders)) { all.append(folder.apps.join(u',')); }
+            return all.join(u'|');
+        };
+        // `to`: where on the other tile, in parts of its height.
+        const auto drag = [&](const QString& id, const QString& other, double to, bool rests)
+        {
+            QVERIFY(atRest(window));
+            AppTile* const button = tile(window, id);
+            AppTile* const target = tile(window, other);
+            QVERIFY2(button && target, qPrintable(id + u' ' + other));
+            const QPoint place = target->mapTo(window, QPoint(28, int(target->height() * to)));
+            QTest::mousePress(button, Qt::LeftButton, {}, button->rect().center());
+            QTest::mouseMove(button, button->mapFrom(window, place + QPoint(0, 8)));
+            QTest::mouseMove(button, button->mapFrom(window, place));
+            if (rests) { QTest::qWait(ServiceList::RestMs + 100); }
+            shoot(window, QStringLiteral("folder-drag"));
+            QTest::mouseRelease(button, Qt::LeftButton, {}, button->mapFrom(window, place));
+        };
+        const QString gmail = QStringLiteral("gmail"), discord = QStringLiteral("discord"), slack = QStringLiteral("slack"), teams = QStringLiteral("teams");
+        const QString folder = QStringLiteral("folder:1");
+        shell.app.calls.clear();
+
+        drag(teams, slack, .4, false);                      // No rest: in the upper half it comes before that one.
+        QCOMPARE(order(), QStringLiteral("gmail,discord,teams,slack,app-1,app-2"));
+        QCOMPARE(folders(), QString());
+        drag(slack, teams, .95, true);                      // Rested, but between the two.
+        drag(teams, slack, 1.1, true);
+        QCOMPARE(order(), QStringLiteral("gmail,discord,slack,teams,app-1,app-2"));
+        QCOMPARE(folders(), QString());
+
+        drag(teams, discord, .5, true);
+        QCOMPARE(order(), QStringLiteral("gmail,folder:1,slack,app-1,app-2"));
+        QCOMPARE(folders(), QStringLiteral("discord,teams"));
+        AppTile* const head = tile(window, folder);
+        QCOMPARE(head->accessibleName(), QStringLiteral("Discord, Teams, folder, closed, 2 apps, 99+ unread"));
+        drag(slack, folder, .5, true);
+        QCOMPARE(folders(), QStringLiteral("discord,teams,slack"));
+        QCOMPARE(head->tile().unread, 131);
+        QVERIFY(!head->tile().open && !head->tile().resting && !head->tile().trouble);
+
+        // A click opens it, and the second one of a double click does not close it again.
+        Hand hand(head);
+        hand.click(1000);
+        QCOMPARE(window->childAt(head->mapTo(window, head->rect().center())), head); // Its apps come out from under it.
+        QCOMPARE(order(), QStringLiteral("gmail,folder:1,discord,teams,slack,app-1,app-2"));
+        hand.click();
+        QCOMPARE(order(), QStringLiteral("gmail,folder:1,discord,teams,slack,app-1,app-2"));
+        QCOMPARE(head->accessibleName(), QStringLiteral("Discord, Teams, Slack, folder, open, 3 apps"));
+        QCOMPARE(head->tile().unread, 0);                   // Its apps say it.
+        shoot(window, QStringLiteral("folder-open"));
+
+        drag(slack, teams, .1, true);                       // In the folder.
+        QCOMPARE(folders(), QStringLiteral("discord,slack,teams"));
+        drag(gmail, slack, .1, true);                       // Into it, at that place.
+        QCOMPARE(folders(), QStringLiteral("discord,gmail,slack,teams"));
+        drag(gmail, QStringLiteral("app-1"), .1, true);     // Out of it. Only the half of the tile tells that from its last place.
+        QCOMPARE(folders(), QStringLiteral("discord,slack,teams"));
+        QCOMPARE(order(), QStringLiteral("folder:1,discord,slack,teams,gmail,app-1,app-2"));
+        drag(gmail, teams, .9, true);
+        QCOMPARE(folders(), QStringLiteral("discord,slack,teams,gmail"));
+        drag(folder, QStringLiteral("app-1"), .9, true);    // All of it, by its own tile.
+        QCOMPARE(order(), QStringLiteral("app-1,folder:1,discord,slack,teams,gmail,app-2"));
+        drag(folder, QStringLiteral("app-2"), .5, true);    // No folder gets into another, nor does it make one.
+        drag(QStringLiteral("app-1"), folder, .1, true);    // Before it.
+        QCOMPARE(folders(), QStringLiteral("discord,slack,teams,gmail"));
+
+        // Closed, it stands for the open app. With a key as well, and the keyboard goes along.
+        head->setFocus(Qt::TabFocusReason);
+        tile(window, gmail)->setFocus(Qt::TabFocusReason);
+        shell.app.setFolders({ { folder, QStringLiteral("Work"), false, shell.app.snapshot.folders.value(0).apps } }, {});
+        QVERIFY(head->tile().open && window->focusWidget() == head);
+        QCOMPARE(head->toolTip(), QStringLiteral("Work"));
+        QTest::keyClick(head, Qt::Key_Return);
+        QVERIFY(tile(window, gmail));
+        QTest::keyClick(head, Qt::Key_Space);
+        QVERIFY(!tile(window, gmail));
+
+        // One app alone is no folder.
+        shell.app.setFolders({ { folder, {}, true, { slack, teams } } }, {});
+        drag(teams, QStringLiteral("app-1"), .1, false);
+        QCOMPARE(folders(), QString());
+        shell.app.setFolders({ { folder, {}, true, { slack, gmail, QStringLiteral("app-2") } } }, {});
+        QCOMPARE(order(), QStringLiteral("teams,app-1,discord,folder:1,slack,gmail,app-2"));
+        drag(QStringLiteral("app-2"), QStringLiteral("app-2"), 1.3, false); // Out at the end of the list, where nothing follows.
+        QCOMPARE(folders(), QStringLiteral("slack,gmail"));
+        QCOMPARE(order(), QStringLiteral("teams,app-1,discord,folder:1,slack,gmail,app-2"));
+    }
+
     /** Between the apps, with the same hand. But it is never the open one, and it asks for nothing but its program. */
     void aProgramInTheRail()
     {
@@ -1889,7 +1987,7 @@ private slots:
 
         QMenu* menu = open("gmail");
         QVERIFY(menu);
-        QCOMPARE(labels(menu), QStringLiteral("Reload|Sleep|Check every 5 min|Stay awake for alerts|Pop-up alerts|Edit…|Open in browser|Hide"));
+        QCOMPARE(labels(menu), QStringLiteral("Reload|Sleep|Check every 5 min|Stay awake for alerts|Pop-up alerts|Edit…|Open in browser|Put into a folder|Hide"));
         QVERIFY(item(menu, QStringLiteral("Reload"))->isEnabled());
         QVERIFY(!item(menu, QStringLiteral("Sleep"))->isEnabled()); // the selected app never sleeps
         QVERIFY(item(menu, QStringLiteral("Pop-up alerts"))->isChecked());
@@ -1914,8 +2012,25 @@ private slots:
         menu->close();
 
         menu = open("app-1");
-        QCOMPARE(labels(menu), QStringLiteral("Reload|Sleep|Stay awake for alerts|Pop-up alerts|Edit…|Open in browser|Reset site permissions|Remove…"));
+        QCOMPARE(labels(menu), QStringLiteral("Reload|Sleep|Stay awake for alerts|Pop-up alerts|Edit…|Open in browser|Reset site permissions|Put into a folder|Remove…"));
         QVERIFY(item(menu, QStringLiteral("Sleep"))->isEnabled()); // its page failed, but still holds memory
+        // The menu beside it makes a folder, and that one has a menu of its own.
+        shell.app.calls.clear();
+        item(item(menu, QStringLiteral("Put into a folder"))->menu(), QStringLiteral("Teams"))->trigger();
+        QCOMPARE(shell.app.calls, QStringList(QStringLiteral("folders +(teams,app-1)")));
+        menu->close();
+        settle();
+        menu = open("folder:1");
+        QCOMPARE(labels(menu), QStringLiteral("Rename…|Dissolve folder"));
+        item(menu, QStringLiteral("Rename…"))->trigger();
+        auto* const box = window->findChild<TextBox*>();
+        QVERIFY(box);
+        box->findChild<QLineEdit*>()->setText(QStringLiteral("Work"));
+        box->buttons().last()->click();
+        QCOMPARE(shell.app.calls.last(), QStringLiteral("folders +Work(teams,app-1)"));
+        item(menu, QStringLiteral("Dissolve folder"))->trigger();
+        QCOMPARE(shell.app.calls.last(), QStringLiteral("folders "));
+        QVERIFY(tile(window, QStringLiteral("teams")) && tile(window, QStringLiteral("app-1")));
         menu->close();
         settle();
 

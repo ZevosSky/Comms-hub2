@@ -652,6 +652,15 @@ QString noTest(const QString& name, bool offForAll)
 }
 
 QString describe(const programs::Program& program) { return program.name + QStringLiteral(": opens its own window"); }
+
+QString describe(const Folder& folder, const QString& name, int unread, const QStringList& marks)
+{
+    QStringList parts { name, QStringLiteral("folder"), folder.isOpen ? QStringLiteral("open") : QStringLiteral("closed"),
+                        QStringLiteral("%1 apps").arg(folder.apps.size()) };
+    if (unread > 0) { parts.append(badges::format(unread) + QStringLiteral(" unread")); }
+    return (parts + marks).join(QStringLiteral(", "));
+}
+
 QString notInstalled(const QString& name) { return about({}, name, QStringLiteral(" is not installed on this computer.")); }
 QString addedNotInstalled(const QString& name) { return about(QStringLiteral("Added "), name, QStringLiteral(", but it is not installed on this computer.")); }
 QString notStarted(const QString& name) { return about({}, name, QStringLiteral(" could not be started.")); }

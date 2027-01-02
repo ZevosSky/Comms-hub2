@@ -4,6 +4,7 @@
  */
 #include "ui/Format.h"
 
+#include "core/Folders.h"
 #include "core/Programs.h"
 
 #include <QLocale>
@@ -61,6 +62,13 @@ QStringList mergeVisibleOrder(const HubSnapshot& snapshot, const QStringList& vi
     qsizetype next = 0;
     for (QString& id : merged) { if (next < visible.size() && isVisible(snapshot, id)) { id = visible.at(next++); } }
     return merged;
+}
+
+/** What moves with it: a folder takes its apps along. */
+QStringList partsOf(const HubSnapshot& snapshot, const QString& id)
+{
+    const Folder* const folder = folders::byId(snapshot.folders, id);
+    return folder ? folder->apps : QStringList { id };
 }
 
 } // namespace
@@ -133,25 +141,55 @@ QStringList railIds(const HubSnapshot& snapshot)
     return ids;
 }
 
-std::optional<QStringList> moveAmongVisible(const HubSnapshot& snapshot, const QString& id, int direction)
+std::optional<Arrangement> drop(const HubSnapshot& snapshot, const QString& id, const QString& next, const QString& folder)
 {
-    QStringList visible = railIds(snapshot);
-    const qsizetype index = visible.indexOf(id);
-    const qsizetype target = index + direction;
-    if (index < 0 || target < 0 || target >= visible.size()) { return std::nullopt; }
-    visible.swapItemsAt(index, target);
-    return mergeVisibleOrder(snapshot, visible);
+    const QStringList before = railIds(snapshot);
+    const QStringList parts = partsOf(snapshot, id);
+    if (!before.contains(parts.first()) || (!next.isEmpty() && !before.contains(next))) { return std::nullopt; }
+    // Before itself is where it is: then the next one that stays counts.
+    qsizetype at = next.isEmpty() ? before.size() : before.indexOf(next);
+    while (parts.contains(before.value(at))) { ++at; }
+    QStringList visible = before;
+    visible.removeIf([&](const QString& one) { return parts.contains(one); });
+    at = at < before.size() ? visible.indexOf(before.at(at)) : visible.size();
+    for (const QString& part : parts) { visible.insert(at++, part); }
+
+    QList<Folder> folders = snapshot.folders;
+    if (!folders::byId(folders, id))
+    {
+        for (Folder& one : folders)
+        {
+            one.apps.removeOne(id);
+            if (one.id == folder) { one.apps.append(id); }
+        }
+    }
+    folders = folders::normalized(folders, visible);
+    if (visible == before && folders == snapshot.folders) { return std::nullopt; }
+    return Arrangement { mergeVisibleOrder(snapshot, visible), folders };
 }
 
-std::optional<QStringList> dropAmongVisible(const HubSnapshot& snapshot, const QString& id, int index)
+std::optional<Arrangement> join(const HubSnapshot& snapshot, const QString& id, const QString& other)
 {
-    QStringList visible = railIds(snapshot);
-    const qsizetype from = visible.indexOf(id);
-    if (from < 0) { return std::nullopt; }
-    const qsizetype to = std::clamp<qsizetype>(index, 0, visible.size() - 1);
-    if (to == from) { return std::nullopt; }
-    visible.move(from, to);
-    return mergeVisibleOrder(snapshot, visible);
+    const QStringList visible = railIds(snapshot);
+    HubSnapshot with = snapshot;
+    const bool isNew = !folders::byId(snapshot.folders, other);
+    const QString folder = isNew ? folders::freeId(snapshot.folders) : other;
+    if (isNew) { with.folders.append({ .id = folder, .name = {}, .apps = { other } }); }
+    return drop(with, id, visible.value(visible.indexOf(partsOf(snapshot, other).last()) + 1), folder);
+}
+
+std::optional<QStringList> moveAmongVisible(const HubSnapshot& snapshot, const QString& id, int direction)
+{
+    const QStringList visible = railIds(snapshot);
+    const QStringList parts = partsOf(snapshot, id);
+    const Folder* const own = folders::holding(snapshot.folders, id);
+    if (!visible.contains(parts.first())) { return std::nullopt; }
+    const QString beside = visible.value(visible.indexOf(direction < 0 ? parts.first() : parts.last()) + direction);
+    if (beside.isEmpty() || (own && !own->apps.contains(beside))) { return std::nullopt; }
+    const Folder* const passed = own ? nullptr : folders::holding(snapshot.folders, beside);
+    const QStringList past = passed ? passed->apps : QStringList { beside };
+    const auto moved = drop(snapshot, id, direction < 0 ? past.first() : visible.value(visible.indexOf(past.last()) + 1), own ? own->id : QString());
+    return moved ? std::optional(moved->ids) : std::nullopt;
 }
 
 } // namespace hub::format

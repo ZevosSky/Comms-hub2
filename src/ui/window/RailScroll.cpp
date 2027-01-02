@@ -140,7 +140,7 @@ int RailScroll::heightWithin(int room) const
 {
     const int pitch = ServiceList::pitch();
     const int whole = m_list->count() * pitch;
-    if (whole <= room) { return whole; }
+    if (whole <= room) { return std::clamp(m_list->lowest(), whole, room); } // What stands below follows the last tile up.
     const int rows = std::max(1, (room - pitch / 2) / pitch);
     return std::min(room, rows * pitch + pitch / 2);
 }

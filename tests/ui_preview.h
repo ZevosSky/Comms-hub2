@@ -4,7 +4,9 @@
  */
 #pragma once
 
+#include "core/Folders.h"
 #include "core/Programs.h"
+#include "ui/Format.h"
 #include "ui/Motion.h"
 #include "ui/Windows.h"
 
@@ -145,13 +147,16 @@ public:
     }
     void reorderServices(const QStringList& ids) override
     {
-        QVector<hub::ServiceRow> next;
-        for (const QString& id : ids) { if (const hub::ServiceRow* found = snapshot.find(id)) { next.append(*found); } }
-        snapshot.services = next;
-        QStringList services;
-        for (const hub::ServiceRow& entry : next) { services.append(entry.service.id); }
-        snapshot.programs = hub::programs::placedBy(ids, services, snapshot.programs);
+        place(ids);
         note(QStringLiteral("reorder ") + ids.join(u','));
+    }
+    void setFolders(const QList<hub::Folder>& folders, const QStringList& ids) override
+    {
+        if (!ids.isEmpty()) { place(ids); }
+        snapshot.folders = hub::folders::normalized(folders, hub::format::railIds(snapshot));
+        QStringList all;
+        for (const hub::Folder& one : std::as_const(snapshot.folders)) { all.append((one.isOpen ? u'-' : u'+') + one.name + u'(' + one.apps.join(u',') + u')'); }
+        note(QStringLiteral("folders ") + all.join(u' '));
     }
     QString saveService(const hub::ServiceDraft& draft) override
     {
@@ -236,6 +241,16 @@ public:
     void quit() override { note(QStringLiteral("quit")); }
 
 private:
+    void place(const QStringList& ids)
+    {
+        QVector<hub::ServiceRow> next;
+        for (const QString& id : ids) { if (const hub::ServiceRow* found = snapshot.find(id)) { next.append(*found); } }
+        snapshot.services = next;
+        QStringList services;
+        for (const hub::ServiceRow& entry : next) { services.append(entry.service.id); }
+        snapshot.programs = hub::programs::placedBy(ids, services, snapshot.programs);
+    }
+
     void change(const QString& id, const std::function<void(hub::ServiceRow&)>& edit)
     {
         for (hub::ServiceRow& entry : snapshot.services) { if (entry.service.id == id) { edit(entry); } }

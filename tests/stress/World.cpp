@@ -12,6 +12,7 @@
 #include "app/SingleInstance.h"
 #include "core/ConfigStore.h"
 #include "core/ServiceManager.h"
+#include "ui/Format.h"
 #include "ui/Motion.h"
 #include "ui/ThemeHost.h"
 #include "ui/Windows.h"
@@ -120,6 +121,8 @@ void World::happen(const QString& event, const QString& app, int value)
         for (const Service& service : hub->config().config().services) { ids.append(service.id); }
         ids.move(value % ids.size(), (value / 7) % ids.size());
         hub->reorderServices(ids);
+        ids = format::railIds(hub->snapshot());
+        if (value % 2 == 0) { hub->setFolders({ { .id = {}, .name = {}, .isOpen = value % 4 == 0, .apps = ids.mid(value % 5, 2 + value % 3) } }, {}); }
     }
     else if (event == "width"_L1)
     {

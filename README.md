@@ -359,6 +359,11 @@ Its limits:
   You stay signed in, but text that you had not sent may be gone. Twice within a minute, it ends instead and asks you whether to try again. If it
   happens more than once, start it with `--no-gpu`: pages drawn without the graphics card cannot stop like that.
 - **Ctrl+F** searches the page. Pressed again in the search bar, it goes to the page, for apps with a search of their own.
+- **Folders.** Drag an app onto the middle of another one and wait until a ring comes: let go, and the two are in a folder. A click opens it,
+  with its apps below it, and closes it again. Drag an app into it or out, and the folder by its own button. "Put into a folder" in an app's
+  right-click menu does the same without the mouse, and the folder's own menu renames or dissolves it. Closed, it shows what is unread in all
+  its apps together. With one app left it goes by itself. Apps in a closed folder are there as ever for alerts, Ctrl+1 to Ctrl+9 and Ctrl+Tab.
+  Alt+Up and Alt+Down move an app within its folder, a folder with all it holds, and any other app past a whole folder.
 - **WeChat.** "+" also offers a button for WeChat's own program: a click starts the one that is installed or asks it to come to
   the front, which has not been tried with the real one yet. It finds one that was installed for all users on Windows, and one from
   a package or Flathub on Linux. Any other, such as an AppImage or one for a single user on Windows, counts as not installed.

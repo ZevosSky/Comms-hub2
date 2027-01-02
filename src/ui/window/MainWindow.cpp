@@ -6,6 +6,7 @@
  * parts are views of the active theme, made again by remake(); the page frame stays and only changes what is around the
  * page.
  */
+#include "core/Folders.h"
 #include "core/Geometry.h"
 #include "platform/FirstGround.h"
 #include "ui/Format.h"
@@ -329,6 +330,10 @@ private:
         const ServiceRow* row = m_snapshot.find(action.app);
         if (action.verb == panel::Verb::Edit) { editService(action.app); }
         else if (action.verb == panel::Verb::Remove && row) { askToRemove(this, m_actions, row->service); }
+        else if (const Folder* const folder = folders::byId(m_snapshot.folders, action.app))
+        {
+            askForName(this, *folder, this, [this, id = folder->id](const QString& name) { perform({ panel::Verb::RenameFolder, id, name }); });
+        }
     }
 
     // -------------------------------------------------------------------------------------------------------- places

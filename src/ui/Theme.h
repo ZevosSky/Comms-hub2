@@ -248,6 +248,8 @@ public:
     virtual void paintLoading(QPainter& painter, const QRectF& icon, double run) const;
     /** One of the tabs of a dialog, with the word in it. */
     virtual void paintTab(QPainter& painter, const QRectF& rect, const QString& text, const ControlState& state) const;
+    /** What the apps of a folder stand on, from the first tile to the last. `chosen`: what is dragged would get into it. */
+    void paintFolderGround(QPainter& painter, const QRectF& tiles, bool chosen) const;
     /** One app of the rail or the dock's strip, without the plate behind it: its picture and then its marks. */
     void paintTile(QPainter& painter, const QRectF& rect, const rail::Tile& tile, const ControlState& state, const TileMotion& motion) const;
     virtual void paintTilePicture(QPainter& painter, const QRectF& rect, const rail::Tile& tile, const ControlState& state, const TileMotion& motion) const;
@@ -311,6 +313,9 @@ protected:
     void paintMark(QPainter& painter, const QRectF& rect, const QString& text, const QColor& ground, const QColor& ink, const QColor& ring) const;
 
 private:
+    /** Closed, up to four of its apps, two by two; open, a sign. The ground is the list's: it goes on below the apps. */
+    void paintFolder(QPainter& painter, const QRectF& rect, const rail::Tile& tile, const ControlState& state, const TileMotion& motion) const;
+
     Setting m_setting;
 };
 

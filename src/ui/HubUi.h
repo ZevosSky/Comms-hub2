@@ -110,6 +110,7 @@ struct HubSnapshot
 {
     QVector<ServiceRow> services;  ///< Every service in rail order, hidden built-ins included.
     QList<ProgramEntry> programs;  ///< Between them. Where an app has its id they have programs::idOf().
+    QList<Folder> folders;         ///< Of what is shown.
     QString activeId;
     Settings settings;
     qint64 totalMemoryBytes = -1;
@@ -149,6 +150,7 @@ public:
 
     virtual void selectService(const QString& id) = 0;
     virtual void reorderServices(const QStringList& ids) = 0;   ///< All of the rail, programs too.
+    virtual void setFolders(const QList<Folder>& folders, const QStringList& ids) = 0; ///< With such an order at the same time. Empty: as it is.
     /** Returns an error to show in the dialog, or an empty string when saved. */
     virtual QString saveService(const ServiceDraft& draft) = 0;
     virtual void removeService(const QString& id, bool deleteData) = 0; ///< Built-ins are hidden instead.

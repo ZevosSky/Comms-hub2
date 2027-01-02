@@ -6,6 +6,7 @@
 
 #include "core/Badges.h"
 #include "core/Catalog.h"
+#include "core/Folders.h"
 #include "core/Programs.h"
 #include "ui/Format.h"
 #include "ui/Words.h"
@@ -280,8 +281,8 @@ Section Model::appSection(const HubSnapshot& snapshot) const
         .reset = { u"Back to 100%"_s, { Verb::Zoom, id }, std::abs(service.zoom - 1.0) > 0.001 } });
     page.items.append({ .id = u"app.place"_s, .kind = Kind::Stepper, .text = u"Place in the rail"_s,
         .value = u"%1 of %2"_s.arg(place + 1).arg(order.size()),
-        .less = { u"Move up"_s, { Verb::Move, id, -1 }, place > 0, u"Move up (Alt+Up)"_s },
-        .more = { u"Move down"_s, { Verb::Move, id, 1 }, place >= 0 && place + 1 < order.size(), u"Move down (Alt+Down)"_s } });
+        .less = { u"Move up"_s, { Verb::Move, id, -1 }, format::moveAmongVisible(snapshot, id, -1).has_value(), u"Move up (Alt+Up)"_s },
+        .more = { u"Move down"_s, { Verb::Move, id, 1 }, format::moveAmongVisible(snapshot, id, 1).has_value(), u"Move down (Alt+Down)"_s } });
     if (row->hasRememberedPermissions)
     {
         page.items.append({ .id = u"app.permissions"_s, .kind = Kind::Fact, .text = u"Site permissions"_s,
@@ -514,6 +515,12 @@ bool perform(const Action& action, const HubSnapshot& snapshot, HubActions& acti
         edit(settings);
         actions.setServiceNotifications(id, settings);
     };
+    const auto changeFolder = [&](const auto& edit)
+    {
+        QList<Folder> folders = snapshot.folders;
+        for (Folder& folder : folders) { if (folder.id == id) { edit(folder); } }
+        actions.setFolders(folders, {});
+    };
     switch (action.verb)
     {
     case Verb::None:
@@ -568,6 +575,23 @@ bool perform(const Action& action, const HubSnapshot& snapshot, HubActions& acti
     case Verb::InstallUpdates: change([&](Settings& settings) { settings.installUpdates = on; }); break;
     case Verb::OpenProgram: actions.openProgram(id); break;
     case Verb::RemoveProgram: actions.removeProgram(id); break;
+    case Verb::Unfold: changeFolder([&](Folder& folder) { folder.isOpen = on; }); break;
+    case Verb::RenameFolder:
+        if (!action.value.isValid()) { return false; }
+        changeFolder([&](Folder& folder) { folder.name = action.value.toString(); });
+        break;
+    case Verb::DissolveFolder: changeFolder([](Folder& folder) { folder.apps.clear(); }); break;
+    case Verb::IntoFolder:
+        if (const auto next = format::join(snapshot, id, action.value.toString())) { actions.setFolders(next->folders, next->ids); }
+        break;
+    case Verb::OutOfFolder:
+        if (const Folder* const folder = folders::holding(snapshot.folders, id))
+        {
+            const QStringList order = format::railIds(snapshot);
+            const auto next = format::drop(snapshot, id, order.value(order.indexOf(folder->apps.last()) + 1));
+            if (next) { actions.setFolders(next->folders, next->ids); }
+        }
+        break;
     }
     return true;
 }

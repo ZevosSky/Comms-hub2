@@ -118,9 +118,40 @@ private slots:
         QVERIFY(!format::moveAmongVisible(snapshot, QStringLiteral("gmail"), -1));
         QVERIFY(!format::moveAmongVisible(snapshot, QStringLiteral("app-2"), 1));
         QVERIFY(!format::moveAmongVisible(snapshot, QStringLiteral("messenger"), 1));
-        QCOMPARE(format::dropAmongVisible(snapshot, QStringLiteral("app-2"), 0).value().join(u','),
+        QCOMPARE(format::drop(snapshot, QStringLiteral("app-2"), QStringLiteral("gmail")).value().ids.join(u','),
                  QStringLiteral("app-2,gmail,messenger,discord,slack,teams,app-1"));
-        QVERIFY(!format::dropAmongVisible(snapshot, QStringLiteral("gmail"), 0));
+        QVERIFY(!format::drop(snapshot, QStringLiteral("gmail"), QStringLiteral("gmail")));
+        QVERIFY(!format::drop(snapshot, QStringLiteral("gmail"), QStringLiteral("discord")));
+    }
+
+    /** A step goes past the whole of a folder, and never out of one's own. What the folder shows is the sum of its apps. */
+    void aFolderStandsAmongTheApps()
+    {
+        HubSnapshot snapshot = preview::sample();           // Messenger, third, is hidden.
+        const QString folder = QStringLiteral("folder:1"), slack = QStringLiteral("slack"), teams = QStringLiteral("teams"), wiki = QStringLiteral("app-1");
+        snapshot.folders = { { folder, {}, false, { slack, teams, wiki } } };
+        const auto moved = [&](const QString& id, int direction) { return format::moveAmongVisible(snapshot, id, direction).value_or(QStringList()).join(u','); };
+        QCOMPARE(moved(QStringLiteral("discord"), 1), QStringLiteral("gmail,slack,messenger,teams,app-1,discord,app-2"));
+        QCOMPARE(moved(QStringLiteral("app-2"), -1), QStringLiteral("gmail,discord,messenger,app-2,slack,teams,app-1"));
+        QCOMPARE(moved(folder, -1), QStringLiteral("gmail,slack,messenger,teams,app-1,discord,app-2"));
+        QCOMPARE(moved(teams, -1), QStringLiteral("gmail,discord,messenger,teams,slack,app-1,app-2"));
+        QCOMPARE(moved(slack, -1), QString());
+        QCOMPARE(moved(wiki, 1), QString());
+
+        const int unread = rail::unread(snapshot);
+        QVector<rail::Tile> tiles = rail::tiles(snapshot);
+        QCOMPARE(tiles.size(), 4);
+        QCOMPARE(tiles[2].unread, 3);
+        QVERIFY(tiles[2].trouble && !tiles[2].open && !tiles[2].resting);
+        QCOMPARE(tiles[2].tip, QStringLiteral("Slack, Teams, Team wiki"));
+        QVERIFY(tiles[2].description.startsWith(QStringLiteral("Slack, Teams, Team wiki, folder, closed, 3 apps, 3 unread, Team wiki: ")));
+        snapshot.folders[0].name = QStringLiteral("Work");
+        snapshot.folders[0].isOpen = true;
+        tiles = rail::tiles(snapshot);
+        QCOMPARE(tiles.size(), 7);
+        QCOMPARE(tiles[2].description, QStringLiteral("Work, folder, open, 3 apps"));
+        QVERIFY(tiles[2].badge.isEmpty() && !tiles[2].trouble);
+        QCOMPARE(rail::unread(snapshot), unread);
     }
 
     /** Its button is in the rail like an app's, and that is all it has of one. */
@@ -149,9 +180,9 @@ private slots:
         for (const rail::MenuEntry& entry : rail::menu(snapshot, id))
         {
             menu.append(entry.text);
-            if (!entry.text.isEmpty()) { QVERIFY(entry.enabled && panel::perform(entry.action, snapshot, app)); }
+            if (!entry.text.isEmpty() && entry.entries.empty()) { QVERIFY(entry.enabled && panel::perform(entry.action, snapshot, app)); }
         }
-        QCOMPARE(menu, QStringList({ QStringLiteral("Open WeChat"), QString(), QStringLiteral("Remove") }));
+        QCOMPARE(menu, QStringList({ QStringLiteral("Open WeChat"), QString(), QStringLiteral("Put into a folder"), QStringLiteral("Remove") }));
         QCOMPARE(app.calls, QStringList({ QStringLiteral("open program:wechat"), QStringLiteral("drop program:wechat") }));
         snapshot.programs = { { QStringLiteral("wechat"), 2 } };
 
@@ -159,7 +190,7 @@ private slots:
         QCOMPARE(format::moveAmongVisible(snapshot, id, 1).value().join(u','), QStringLiteral("gmail,discord,slack,messenger,program:wechat,teams,app-1,app-2"));
         QCOMPARE(format::moveAmongVisible(snapshot, QStringLiteral("slack"), -1).value().join(u','),
                  QStringLiteral("gmail,discord,slack,messenger,program:wechat,teams,app-1,app-2"));
-        QCOMPARE(format::dropAmongVisible(snapshot, id, 0).value().join(u','), QStringLiteral("program:wechat,gmail,discord,messenger,slack,teams,app-1,app-2"));
+        QCOMPARE(format::drop(snapshot, id, QStringLiteral("gmail")).value().ids.join(u','), QStringLiteral("program:wechat,gmail,discord,messenger,slack,teams,app-1,app-2"));
         QCOMPARE(contentOf(snapshot).find(QStringLiteral("app.place"))->value, QStringLiteral("1 of 7"));
 
         // In the panel it has a group of its own. It has no figure, and the total does not know it.
@@ -1087,8 +1118,8 @@ private slots:
             for (const rail::MenuEntry& entry : rail::menu(snapshot, QString::fromLatin1(id))) { result.append(entry.text.isEmpty() ? QStringLiteral("-") : entry.text); }
             return result.join(u'|');
         };
-        QCOMPARE(labels("gmail"), QStringLiteral("Reload|Sleep|-|Check every 5 min|Stay awake for alerts|Pop-up alerts|-|Edit…|Open in browser|-|Hide"));
-        QCOMPARE(labels("app-1"), QStringLiteral("Reload|Sleep|-|Stay awake for alerts|Pop-up alerts|-|Edit…|Open in browser|Reset site permissions|-|Remove…"));
+        QCOMPARE(labels("gmail"), QStringLiteral("Reload|Sleep|-|Check every 5 min|Stay awake for alerts|Pop-up alerts|-|Edit…|Open in browser|Put into a folder|-|Hide"));
+        QCOMPARE(labels("app-1"), QStringLiteral("Reload|Sleep|-|Stay awake for alerts|Pop-up alerts|-|Edit…|Open in browser|Reset site permissions|Put into a folder|-|Remove…"));
         QVERIFY(!rail::menu(snapshot, QStringLiteral("gmail"))[1].enabled); // The open app never sleeps.
         QVERIFY(rail::menu(snapshot, QStringLiteral("app-1"))[1].enabled);  // Its page failed, but still holds memory.
         QVERIFY(rail::menu(snapshot, QStringLiteral("gone")).isEmpty());

@@ -33,9 +33,18 @@ QString menuText(const QString& text);                    ///< For QAction and b
 QString toolTip(const QString& text);                     ///< QToolTip guesses at rich text; this removes the guess.
 
 QStringList railIds(const HubSnapshot& snapshot);         ///< What one sees in the rail, in its order: the shown apps and the programs.
-/** The full order after moving `id` one place among the visible ones; hidden apps keep their slots. */
+
+/** The rail after a move. In what follows `id` is that of an app, a program or a whole folder, and nullopt means no change. */
+struct Arrangement
+{
+    QStringList ids;                                      ///< All of them. Hidden apps keep their slots.
+    QList<Folder> folders;
+};
+/** `id` comes before `next`, or to the end if that is empty, and into `folder`, or into none. */
+std::optional<Arrangement> drop(const HubSnapshot& snapshot, const QString& id, const QString& next, const QString& folder = {});
+/** `id` comes to the end of the folder `other`, or makes a new one with the app `other`. */
+std::optional<Arrangement> join(const HubSnapshot& snapshot, const QString& id, const QString& other);
+/** One place up or down: past the whole of a folder, and never out of its own. */
 std::optional<QStringList> moveAmongVisible(const HubSnapshot& snapshot, const QString& id, int direction);
-/** The full order after dropping `id` at `index` of the visible ones counted without it. Nullopt: no change. */
-std::optional<QStringList> dropAmongVisible(const HubSnapshot& snapshot, const QString& id, int index);
 
 } // namespace hub::format

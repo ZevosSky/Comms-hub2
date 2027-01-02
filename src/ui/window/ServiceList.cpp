@@ -1,6 +1,7 @@
 /**
  * @file ServiceList.cpp
- * @brief See ServiceList.h. Reordering moves nothing until the drop: a marker shows where the app would land.
+ * @brief See ServiceList.h. Reordering moves nothing until the drop: a marker shows where the app would land, and a ring the folder that it
+ *        would be in.
  */
 #include "ui/window/ServiceList.h"
 
@@ -14,6 +15,7 @@
 #include <QPainter>
 
 #include <algorithm>
+#include <cmath>
 #include <utility>
 
 namespace hub
@@ -23,6 +25,7 @@ namespace
 {
 
 constexpr int DragLeaveSlack = 60; // Letting go this far beside the list cancels the drag.
+constexpr int RestSlack = 5;       // A hand that rests is not quite still.
 
 } // namespace
 
@@ -36,6 +39,15 @@ ServiceList::ServiceList(HubActions& actions, QWidget* parent)
 {
     setAccessibleName(QStringLiteral("Apps"));
     setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+    m_rest.setSingleShot(true);
+    m_rest.setInterval(RestMs);
+    connect(&m_rest, &QTimer::timeout, this, [this]
+    {
+        m_isJoining = true;
+        m_gap = -1;
+        update();
+        m_target->update();
+    });
     if (!theme::current().hasDrops()) { return; }
     m_drop = new Drop(this, theme::measures().plateRadius, [this](QPainter& painter) { paintTiles(painter, m_drop->geometry(), false); },
                       [this](QPainter& painter) { paintTiles(painter, m_drop->geometry(), true); });
@@ -48,7 +60,7 @@ int ServiceList::pitch()
 
 QSize ServiceList::sizeHint() const
 {
-    return { pitch(), count() * pitch() };
+    return { pitch(), std::max(count() * pitch(), m_lowest) };
 }
 
 int ServiceList::unreadBetween(int top, int bottom) const
@@ -57,8 +69,7 @@ int ServiceList::unreadBetween(int top, int bottom) const
     for (qsizetype index = 0; index < m_tiles.size(); ++index)
     {
         const int y = int(index) * pitch() + pitch() / 2;
-        const ServiceRow* row = y >= top && y < bottom ? m_snapshot.find(m_tiles.at(index)->id()) : nullptr;
-        if (row) { unread += std::max(0, row->badge); }
+        if (y >= top && y < bottom) { unread += m_tiles.at(index)->tile().unread; }
     }
     return unread;
 }
@@ -71,20 +82,29 @@ void ServiceList::render(const HubSnapshot& snapshot)
     qsizetype position = 0;
     const bool isFirst = m_tiles.isEmpty();
     int newProgram = -1;
+    int unfolded = -1;
     const QVector<rail::Tile> tiles = rail::tiles(snapshot);
     for (const rail::Tile& tile : tiles)
     {
         const auto begin = m_tiles.begin() + position;
         const auto found = std::find_if(begin, m_tiles.end(), [&tile](const AppTile* made) { return made->id() == tile.service.id; });
+        if (tile.isUnfolded && found != m_tiles.end() && !(*found)->tile().isUnfolded) { unfolded = int(position); }
         if (found == m_tiles.end())
         {
             auto* made = new AppTile(*this, tile);
             connect(made, &QPushButton::clicked, this, [this, made]
             {
-                if (made->tile().isProgram) { emit triggered({ panel::Verb::OpenProgram, made->id() }); }
+                if (made->tile().isFolder()) { emit triggered({ panel::Verb::Unfold, made->id(), !made->tile().isUnfolded }); }
+                else if (made->tile().isProgram) { emit triggered({ panel::Verb::OpenProgram, made->id() }); }
                 else { emit activated(made->id()); }
             });
-            made->slideFrom(-1);
+            const bool comesOut = unfolded >= 0 && tile.folder == m_tiles.at(unfolded)->id();
+            if (comesOut)
+            {
+                made->move(0, m_tiles.at(unfolded)->y());
+                made->stackUnder(m_tiles.at(unfolded));     // Which can be pressed again at once.
+            }
+            made->slideFrom(comesOut ? made->y() : -1);
             m_tiles.insert(position, made);
             made->show();
             changed = true;
@@ -95,16 +115,19 @@ void ServiceList::render(const HubSnapshot& snapshot)
             std::rotate(begin, found, found + 1);
             changed = true;
         }
+        changed = changed || m_tiles.at(position)->tile().folder != tile.folder;
         counted = counted || m_tiles.at(position)->tile().badge != tile.badge;
         m_tiles.at(position)->render(tile);
         ++position;
     }
+    QString heir;                                           // What had the keyboard is in a folder now, or came out of one.
     if (position < m_tiles.size())
     {
         for (qsizetype index = position; index < m_tiles.size(); ++index)
         {
             AppTile* tile = m_tiles.at(index);
-            if (tile == m_dragged) { cancelDrag(); }
+            if (tile == m_dragged || tile == m_target) { cancelDrag(); }
+            if (window()->focusWidget() == tile) { heir = tile->tile().isFolder() ? tile->tile().apps.first().id : tile->id(); }
             tile->hide();
             tile->deleteLater(); // It may be handling the very click that removed it.
         }
@@ -113,18 +136,30 @@ void ServiceList::render(const HubSnapshot& snapshot)
     }
     if (changed)
     {
+        m_gap = -1;                                         // It counts the tiles.
         updateGeometry();
         slideTiles();
         update();
     }
     movePlate();
+    for (AppTile* tile : std::as_const(m_tiles))
+    {
+        const bool holds = std::ranges::any_of(tile->tile().apps, [&](const Service& app) { return app.id == heir; });
+        if (!heir.isEmpty() && (holds || tile->id() == heir)) { tile->setFocus(Qt::OtherFocusReason); break; }
+    }
     setTabStop();
     runPulse();
     if (changed || counted) { emit contentChanged(); }
     // Another app was opened, perhaps with a key or from the panel. Else the list stays where the user has scrolled it.
-    const QString open = m_open < 0 ? QString() : m_tiles.at(m_open)->id();
+    const QString open = m_open < 0 ? QString() : snapshot.activeId;
     if (std::exchange(m_openId, open) != open && m_open >= 0 && !m_dragged) { reveal(m_open); }
     if (!changed) { return; }
+    if (unfolded >= 0)
+    {
+        reveal(unfolded + tilesIn(m_tiles.at(unfolded)->id()) - 1);
+        reveal(unfolded);                                   // Where there is no room for all of it.
+        return;
+    }
     // It never becomes the open one, so nothing else would show the user what he has just added.
     if (newProgram >= 0) { reveal(newProgram); return; }
     const auto focused = std::ranges::find_if(m_tiles, [](const AppTile* tile) { return tile->hasFocus(); });
@@ -146,6 +181,11 @@ void ServiceList::slideTiles()
         const int to = int(index) * pitch();
         tile->slideFrom(tile->slidesFrom() < 0 ? to : tile->y());
         moves = moves || tile->slidesFrom() != to;
+        if (!tile->tile().isFolder()) { continue; }
+        const int reach = tilesIn(tile->id()) * pitch();
+        const int before = tile->reachAt(m_slide->value());
+        tile->reachDown(before > 0 ? before : reach, reach);
+        moves = moves || (before > 0 && before != reach);
     }
     m_slide->jump(moves ? 0 : 1);
     if (moves) { m_slide->go(1, theme::current().motion().slide, theme::current().motion().out); }
@@ -155,12 +195,23 @@ void ServiceList::slideTiles()
 void ServiceList::placeTiles()
 {
     const double way = m_slide->value();
+    int lowest = 0;
     for (qsizetype index = 0; index < m_tiles.size(); ++index)
     {
         AppTile* tile = m_tiles.at(index);
         const int to = int(index) * pitch();
         tile->setGeometry(0, qRound(tile->slidesFrom() + (to - tile->slidesFrom()) * way), width(), pitch());
+        lowest = std::max(lowest, tile->y() + std::max(pitch(), tile->reachAt(way)));
     }
+    if (!m_snapshot.folders.isEmpty()) { update(); }        // Their grounds.
+    if (std::exchange(m_lowest, lowest) == lowest) { return; }
+    updateGeometry();
+    emit contentChanged();
+}
+
+int ServiceList::tilesIn(const QString& folder) const
+{
+    return int(std::ranges::count_if(m_tiles, [&](const AppTile* tile) { return tile->tile().folder == folder; }));
 }
 
 void ServiceList::movePlate()
@@ -264,63 +315,108 @@ void ServiceList::hideEvent(QHideEvent*)
 
 void ServiceList::paintEvent(QPaintEvent*)
 {
+    const Theme& theme = theme::current();
     QPainter painter(this);
+    for (const AppTile* tile : m_tiles)
+    {
+        if (!tile->tile().isFolder() && !isJoining(tile)) { continue; }
+        const int down = tile->tile().isFolder() ? tile->reachAt(m_slide->value()) : pitch();
+        theme.paintFolderGround(painter, QRectF(0, tile->y(), width(), down), isJoining(tile) || (m_gap >= 0 && tile->id() == m_into));
+    }
     if (m_plateOf && !(m_drop && (m_drop->isMoving() || m_open >= 0)))
     {
         painter.setOpacity(m_plateShown->value());
-        theme::current().paintPlate(painter, QRectF(0, m_plate->value() * pitch(), width(), pitch()), { .chosen = true }, &*m_plateOf);
+        theme.paintPlate(painter, QRectF(0, m_plate->value() * pitch(), width(), pitch()), { .chosen = true }, &*m_plateOf);
         painter.setOpacity(1.0);
     }
-    if (!m_dragged || m_dropIndex < 0) { return; }
-    // The marker sits in the gap where the app would land, counted without the dragged tile.
-    int gap = m_dropIndex;
-    if (gap >= m_tiles.indexOf(m_dragged)) { ++gap; }
-    const int y = std::clamp(gap * pitch() - 2, 0, height() - 3);
-    theme::fillRounded(painter, QRectF(12, y, width() - 24, 3), 2, theme::colours().ink);
+    if (m_gap < 0) { return; }
+    // Behind the last one of a folder the marker is still on its ground, between the round corners.
+    const bool isLast = !m_into.isEmpty() && (m_gap == m_tiles.size() || m_tiles.at(m_gap)->tile().folder != m_into);
+    const int y = std::clamp(m_gap * pitch() - (isLast ? 7 : 2), 0, height() - 3);
+    const int side = isLast ? 17 : 12;
+    theme::fillRounded(painter, QRectF(side, y, width() - 2 * side, 3), 2, theme::colours().ink);
 }
 
 void ServiceList::beginDrag(AppTile* tile)
 {
     if (m_tiles.size() < 2) { return; }
     m_dragged = tile;
-    m_dropIndex = -1;
-    tile->setDragged(true);
+    for (AppTile* one : std::as_const(m_tiles)) { if (one == tile || one->tile().folder == tile->id()) { one->setDragged(true); } } // A folder with its apps.
+}
+
+bool ServiceList::canJoin(const AppTile* target) const
+{
+    const rail::Tile& tile = m_dragged->tile();
+    return target != m_dragged && !tile.isFolder() && (target->tile().isFolder() ? target->id() != tile.folder : target->tile().folder.isEmpty());
 }
 
 void ServiceList::moveDrag(QPoint position)
 {
     if (!m_dragged) { return; }
     const bool beside = position.x() < -DragLeaveSlack || position.x() > width() + DragLeaveSlack;
-    int index = 0;
-    for (qsizetype place = 0; place < m_tiles.size(); ++place)
+    const int at = int(std::floor(double(position.y()) / pitch()));
+    const int within = position.y() - at * pitch();
+    AppTile* const over = beside ? nullptr : m_tiles.value(at);
+    AppTile* const middle = over && canJoin(over) && std::abs(2 * within - pitch()) < pitch() / 2 ? over : nullptr;
+    if (middle != m_target || (!m_isJoining && (position - m_restsAt).manhattanLength() > RestSlack))
     {
-        if (m_tiles.at(place) != m_dragged && position.y() > place * pitch() + pitch() / 2) { ++index; }
+        if (std::exchange(m_isJoining, false))
+        {
+            m_target->update();
+            update();
+        }
+        m_target = middle;
+        m_restsAt = position;
+        if (middle) { m_rest.start(); }
+        else { m_rest.stop(); }
     }
-    const int next = beside || index == m_tiles.indexOf(m_dragged) ? -1 : index;
-    if (next != m_dropIndex)
+
+    int gap = beside || m_isJoining ? -1 : std::clamp(at + (2 * within > pitch() ? 1 : 0), 0, count());
+    const rail::Tile none;
+    const rail::Tile& tile = over ? over->tile() : none;
+    // The lower half of an open folder's own tile is its first place, and the lower half of its last app is its last.
+    QString into = !tile.isFolder() || (tile.isUnfolded && gap > at) ? tile.folder : QString();
+    if (m_dragged->tile().isFolder() && !into.isEmpty())
     {
-        m_dropIndex = next;
-        update();
+        // No folder gets into another: it goes before or behind it, whichever is nearer.
+        const int first = int(std::ranges::find_if(m_tiles, [&](const AppTile* one) { return one->id() == into; }) - m_tiles.begin());
+        gap = 2 * (gap - first) <= tilesIn(into) ? first : first + tilesIn(into);
+        into.clear();
     }
+    std::swap(gap, m_gap);
+    std::swap(into, m_into);
+    if (!landing()) { m_gap = -1; }
+    if (gap != m_gap || into != m_into) { update(); }
     emit revealRequested(QRect(0, position.y() - 40, width(), 80));
+}
+
+std::optional<format::Arrangement> ServiceList::landing() const
+{
+    if (m_isJoining) { return format::join(m_snapshot, m_dragged->id(), m_target->id()); }
+    if (m_gap < 0) { return std::nullopt; }
+    const rail::Tile next = m_gap < count() ? m_tiles.at(m_gap)->tile() : rail::Tile();
+    return format::drop(m_snapshot, m_dragged->id(), next.isFolder() ? next.apps.first().id : next.service.id, m_into);
 }
 
 void ServiceList::endDrag()
 {
     if (!m_dragged) { return; }
-    const QString id = m_dragged->id();
-    const int index = m_dropIndex;
+    const std::optional<format::Arrangement> next = landing();
     cancelDrag();
-    if (index < 0) { return; }
-    if (const auto order = format::dropAmongVisible(m_snapshot, id, index)) { m_actions.reorderServices(*order); }
+    if (!next) { return; }
+    if (next->folders == m_snapshot.folders) { m_actions.reorderServices(next->ids); }
+    else { m_actions.setFolders(next->folders, next->ids); }
 }
 
 void ServiceList::cancelDrag()
 {
     if (!m_dragged) { return; }
-    m_dragged->setDragged(false);
+    for (AppTile* tile : std::as_const(m_tiles)) { tile->setDragged(false); }
     m_dragged = nullptr;
-    m_dropIndex = -1;
+    m_target = nullptr;
+    m_isJoining = false;
+    m_rest.stop();
+    m_gap = -1;
     update();
 }
 
@@ -358,11 +454,18 @@ void ServiceList::showMenu(AppTile* tile, const QPoint& globalPosition)
     // the menu is open, both go with it.
     auto* menu = new QMenu(this);
     menu->setAttribute(Qt::WA_DeleteOnClose);
-    menu->setAccessibleName(format::singleLine(tile->tile().service.name));
+    menu->setAccessibleName(tile->tile().isFolder() ? tile->tile().tip : format::singleLine(tile->tile().service.name));
+    fillMenu(*menu, entries);
+    menu->popup(globalPosition);
+}
+
+void ServiceList::fillMenu(QMenu& menu, std::span<const rail::MenuEntry> entries)
+{
     for (const rail::MenuEntry& entry : entries)
     {
-        if (entry.text.isEmpty()) { menu->addSeparator(); continue; }
-        QAction* action = menu->addAction(entry.text, this, [this, what = entry.action] { emit triggered(what); });
+        if (entry.text.isEmpty()) { menu.addSeparator(); continue; }
+        if (!entry.entries.empty()) { fillMenu(*menu.addMenu(entry.text), entry.entries); continue; }
+        QAction* action = menu.addAction(entry.text, this, [this, what = entry.action] { emit triggered(what); });
         action->setEnabled(entry.enabled);
         if (entry.checked)
         {
@@ -370,7 +473,6 @@ void ServiceList::showMenu(AppTile* tile, const QPoint& globalPosition)
             action->setChecked(*entry.checked);
         }
     }
-    menu->popup(globalPosition);
 }
 
 // --------------------------------------------------------------------------------------------------------------- tile
@@ -383,14 +485,16 @@ AppTile::AppTile(ServiceList& list, const rail::Tile& tile)
     setFocusPolicy(Qt::NoFocus);
     setCursor(Qt::PointingHandCursor);
     setObjectName(tile.service.id);                         // For ClickRow: what it says changes with every message.
+    setOnce(tile.isFolder());                               // A double click on a folder opens it, and does not close it again.
     describe();
 }
 
 void AppTile::describe()
 {
-    setTexts(m_tile.description, m_tile.description);
+    setTexts(m_tile.description, m_tile.isFolder() ? m_tile.tip : m_tile.description);
     // Else only the plate says so.
-    if (const QString place = m_tile.open ? QStringLiteral("open") : QString(); accessibleDescription() != place) { setAccessibleDescription(place); }
+    const QString open = m_tile.isFolder() ? format::singleLine(m_tile.service.name) + QStringLiteral(" is open") : QStringLiteral("open");
+    if (const QString place = m_tile.open ? open : QString(); accessibleDescription() != place) { setAccessibleDescription(place); }
 }
 
 void AppTile::render(const rail::Tile& tile)
@@ -412,6 +516,7 @@ void AppTile::render(const rail::Tile& tile)
 
 void AppTile::setDragged(bool dragged)
 {
+    if (m_dragged == dragged) { return; }
     m_dragged = dragged;
     setDown(false);
     setCursor(dragged ? Qt::ClosedHandCursor : Qt::PointingHandCursor);
@@ -446,9 +551,13 @@ void AppTile::paintEvent(QPaintEvent*)
         theme.paintPlate(painter, rect(), { .chosen = true }, &m_tile.service);
         painter.setOpacity(opacity);
     }
-    theme.paintTilePicture(painter, rect(), m_tile, tileState(), tileMotion());
+    const bool joins = m_list.isJoining(this);
+    const rail::Tile shown = joins && !m_tile.isUnfolded ? rail::joined(m_tile, m_list.m_dragged->tile()) : m_tile;
+    TileMotion motion = tileMotion();
+    if (joins) { motion.rest = 0; }
+    theme.paintTilePicture(painter, rect(), shown, tileState(), motion);
     if (m_tile.open && state.focus) { theme.paintPlate(painter, rect(), { .focus = true, .warmth = 0.0 }, &m_tile.service); }
-    theme.paintTileMarks(painter, rect(), m_tile, tileState(), tileMotion());
+    theme.paintTileMarks(painter, rect(), shown, tileState(), motion);
 }
 
 void AppTile::mousePressEvent(QMouseEvent* event)

@@ -37,6 +37,8 @@ QString downloading(qsizetype count);                     ///< "A download is ru
 QString describeBadge(const ServiceRow& row);             ///< "12 unread", "1 new alert", or empty.
 QString describe(const ServiceRow& row);                  ///< Tooltip and accessible name of an app in the rail or dock.
 QString describe(const programs::Program& program);       ///< The same for another program.
+/** And for a folder, by its name or those of its apps: "Google, folder, closed, 3 apps, 12 unread". `marks`: what else its tile shows. */
+QString describe(const Folder& folder, const QString& name, int unread, const QStringList& marks);
 QString silent(const Service& service, bool signedOut);   ///< "Teams is signed out. Messages do not arrive."
 QString unread(int count);                                ///< "7 unread", for an alert. In full: "99+" twice would say nothing new.
 QString notChecked(const QString& name);                  ///< Three checks in a row have read nothing.

@@ -937,6 +937,7 @@ HubSnapshot HubApp::snapshot() const
         shot.services.append(row);
     }
     shot.programs = config.programs;
+    shot.folders = config.folders;
     shot.activeId = config.settings.activeServiceId;
     shot.settings = config.settings;
     shot.totalMemoryBytes = m_memoryTotal;
@@ -1103,12 +1104,15 @@ void HubApp::selectService(const QString& id)
 
 void HubApp::reorderServices(const QStringList& ids)
 {
+    m_config->update([&](HubConfig& config) { programs::putInOrder(config, ids); });
+}
+
+void HubApp::setFolders(const QList<Folder>& folders, const QStringList& ids)
+{
     m_config->update([&](HubConfig& config)
     {
-        // Apps the list does not name keep their place behind the ones it does; unknown names are ignored.
-        const auto place = [&](const Service& service) { const qsizetype at = ids.indexOf(service.id); return at < 0 ? ids.size() : at; };
-        std::stable_sort(config.services.begin(), config.services.end(), [&](const Service& a, const Service& b) { return place(a) < place(b); });
-        config.programs = programs::placedBy(ids, idsOf(config.services), config.programs);
+        config.folders = folders;
+        if (!ids.isEmpty()) { programs::putInOrder(config, ids); }
     });
 }
 

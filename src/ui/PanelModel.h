@@ -19,7 +19,8 @@
 namespace hub::panel
 {
 
-/** What pressing something does. Edit and Remove need a window to ask in, so the view passes them up; see perform(). */
+/** What pressing something does. Edit, Remove and a RenameFolder without a name need a window to ask in, so the view passes them up; see
+ *  perform(). */
 enum class Verb
 {
     None,
@@ -28,14 +29,16 @@ enum class Verb
     AllPopups, IdleSleep, SleepAfter, SlowPages, Appearance, Theme, SystemTitleBar, DockHeight,
     EncryptSignIns, OpenedWith, ChangePassphrase, KeepRunning, AtLogin, InTray, AskDownloads, CheckForUpdates, OpenUpdate, InstallUpdate,
     RestartForUpdate, InstallUpdates,
-    OpenProgram, RemoveProgram
+    OpenProgram, RemoveProgram,
+    Unfold, RenameFolder, DissolveFolder, IntoFolder, OutOfFolder
 };
 
 struct Action
 {
     Verb verb = Verb::None;
-    QString app {};             ///< An app's id or a program's, or empty.
-    /** Switches: the new bool. Choices: the option's value. WhenUnused: always that, as an int. Steppers: -1, +1, or invalid for "back to normal". */
+    QString app {};             ///< The id of an app, a program or a folder, or empty.
+    /** Switches: the new bool. Choices: the option's value. WhenUnused: always that, as an int. Steppers: -1, +1, or invalid for "back to normal".
+     *  IntoFolder: the folder, or the app that makes a new one with it. */
     QVariant value {};
     bool operator==(const Action&) const = default;
 };
@@ -163,7 +166,7 @@ private:
     Content m_content;
 };
 
-/** Does it, by the newest snapshot: a step counts from the value as it is now. False for None, Edit and Remove. */
+/** Does it, by the newest snapshot: a step counts from the value as it is now. False for None and for what has to be asked first. */
 bool perform(const Action& action, const HubSnapshot& snapshot, HubActions& actions);
 
 /** The next height of the dock, on whole steps. */

@@ -55,6 +55,7 @@ class NoActions : public HubActions
 public:
     void selectService(const QString&) override {}
     void reorderServices(const QStringList&) override {}
+    void setFolders(const QList<Folder>&, const QStringList&) override {}
     QString saveService(const ServiceDraft&) override { return {}; }
     void removeService(const QString&, bool) override {}
     void setServiceEnabled(const QString&, bool) override {}

@@ -7,6 +7,7 @@
  */
 #include "core/ConfigStore.h"
 
+#include "core/Folders.h"
 #include "core/Geometry.h"
 #include "core/Programs.h"
 #include "core/UrlPolicy.h"
@@ -356,6 +357,19 @@ HubConfig normalized(const HubConfig& raw, const HubConfig* previous, QHash<QStr
     }
 
     config.programs = programs::normalized(raw.programs, config.services.size());
+    if (!raw.folders.isEmpty())
+    {
+        QStringList services;
+        for (const Service& service : std::as_const(config.services)) { services.append(service.id); }
+        const QStringList order = programs::railOrder(services, config.programs);
+        QStringList shown = order;
+        for (const Service& service : std::as_const(config.services)) { if (!service.enabled) { shown.removeOne(service.id); } }
+        QList<Folder> folders = raw.folders;
+        for (Folder& folder : folders) { for (QString& app : folder.apps) { app = newIds.value(app, app); } }
+        config.folders = folders::normalized(folders, shown);
+        for (Folder& folder : config.folders) { folder.name = singleLine(folder.name, MaxNameLength); }
+        programs::putInOrder(config, folders::together(order, config.folders));
+    }
     config.settings = raw.settings;
     Settings& settings = config.settings;
     const QString wanted = newIds.value(settings.activeServiceId, settings.activeServiceId);
@@ -1110,6 +1124,7 @@ bool sameSetUp(HubConfig a, const HubConfig& b)
     a.settings.triedUpdate = b.settings.triedUpdate;
     a.settings.alteredUpdate = b.settings.alteredUpdate;
     for (qsizetype i = 0; i < std::min(a.services.size(), b.services.size()); ++i) { a.services[i].toldOfSleep = b.services[i].toldOfSleep; }
+    for (qsizetype i = 0; i < std::min(a.folders.size(), b.folders.size()); ++i) { a.folders[i].isOpen = b.folders[i].isOpen; }
     return a == b;
 }
 
@@ -1231,6 +1246,15 @@ HubConfig configFromJson(const QJsonObject& json)
         const QJsonObject stored = entry.toObject();
         raw.programs.append({ stored["key"_L1].toString(), stored["place"_L1].toInt(int(services.size())) });
     }
+    const QJsonArray folders = json["folders"_L1].toArray();
+    for (const QJsonValue& entry : folders)
+    {
+        const QJsonObject stored = entry.toObject();
+        Folder folder { stored["id"_L1].toString(), stored["name"_L1].toString(), stored["isOpen"_L1].toBool(), {} };
+        const QJsonArray apps = stored["apps"_L1].toArray();
+        for (const QJsonValue& app : apps) { folder.apps.append(app.toString().trimmed()); }
+        raw.folders.append(folder);
+    }
     raw.settings = settingsFromJson(json["settings"_L1].toObject());
     raw.mainWindow = placementFromJson(json["mainWindow"_L1].toObject(), "maximized"_L1);
     raw.permissions = permissionsFromJson(json["permissions"_L1].toObject());
@@ -1243,6 +1267,12 @@ QJsonObject configToJson(const HubConfig& config)
     for (const Service& service : config.services) { services.append(serviceToJson(service)); }
     QJsonArray programs;
     for (const ProgramEntry& program : config.programs) { programs.append(QJsonObject { { "key"_L1, program.key }, { "place"_L1, program.place } }); }
+    QJsonArray folders;
+    for (const Folder& folder : config.folders)
+    {
+        folders.append(QJsonObject { { "id"_L1, folder.id }, { "name"_L1, folder.name }, { "isOpen"_L1, folder.isOpen },
+                                     { "apps"_L1, QJsonArray::fromStringList(folder.apps) } });
+    }
 
     const Settings& settings = config.settings;
     const auto corner = std::ranges::find(CornerNames, settings.dockCorner, &CornerName::corner);
@@ -1250,6 +1280,7 @@ QJsonObject configToJson(const HubConfig& config)
         { FormatVersion, OurFormat },
         { "services"_L1, services },
         { "programs"_L1, programs },
+        { "folders"_L1, folders },
         { "settings"_L1, QJsonObject {
             { "activeServiceId"_L1, settings.activeServiceId },
             { "notificationsEnabled"_L1, settings.notificationsEnabled },

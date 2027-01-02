@@ -129,6 +129,8 @@ public:
     int port() const { return m_port; }
     Said last(const std::string& page) { const std::lock_guard lock(m_mutex); return m_said[page]; }
     ULONGLONG firstAsked() { const std::lock_guard lock(m_mutex); return m_firstAsked; } ///< When the browser first asked for a page. 0: not yet.
+    /** When the browser asked for the page that wants a password, one entry for each time. */
+    std::vector<ULONGLONG> lockedAsked() { const std::lock_guard lock(m_mutex); return m_lockedAsked; }
     void forget() { const std::lock_guard lock(m_mutex); m_said.clear(); m_orders.clear(); m_firstAsked = 0; }
     void order(const std::string& page, const std::string& what) { const std::lock_guard lock(m_mutex); m_orders[page] = what; }
 
@@ -248,6 +250,11 @@ tick();
             }
             else if (target.starts_with("GET /plain?") || isLocked) { body = Plain; }
             else if (target.starts_with("GET /say?")) { body = hear(target.substr(9)); }
+            if (isLocked)
+            {
+                const std::lock_guard lock(m_mutex);
+                m_lockedAsked.push_back(GetTickCount64());
+            }
             const std::string status = isLocked ? "401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"test\"" : "200 OK";
             const std::string answer = "HTTP/1.1 " + status
                 + "\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: "
@@ -276,6 +283,7 @@ tick();
     std::map<std::string, Said> m_said;
     std::map<std::string, std::string> m_orders;
     ULONGLONG m_firstAsked = 0;
+    std::vector<ULONGLONG> m_lockedAsked;
     std::thread m_thread;
 };
 
@@ -2508,7 +2516,16 @@ private:
         const ULONGLONG then = GetTickCount64();
         if (const auto box = questionBox()) { PostMessageW(box->handle, WM_CLOSE, 0, 0); }
         const auto isOver = [&] { const Said said = m_pages.last("locked"); return !questionBox() && said.when > then && said.visible; };
-        if (!comes(where + ": after a no the server's own page comes", isOver)) { return false; }
+        // Edge has to ask the server once more for it.
+        const auto asked = [&]
+        {
+            std::string when;
+            for (const ULONGLONG at : m_pages.lockedAsked()) { when += print(" %+.1f", (static_cast<double>(at) - static_cast<double>(then)) / 1000); }
+            const Said said = m_pages.last("locked");
+            return "seconds from the no, the server was asked at" + when + print("; the page spoke last at %+.1f, %s", (static_cast<double>(said.when)
+                   - static_cast<double>(then)) / 1000, said.visible ? "visible" : "hidden") + (questionBox() ? "; the question is still there" : "");
+        };
+        if (!comes(where + ": after a no the server's own page comes", isOver, asked)) { return false; }
         pause(1000);
         return true;
     }
